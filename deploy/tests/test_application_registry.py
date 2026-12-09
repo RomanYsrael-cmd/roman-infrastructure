@@ -30,6 +30,21 @@ class ApplicationRegistryTests(unittest.TestCase):
     def test_installed_registry_validates(self):
         validate_registry(self.platform)
 
+    def test_tesda_tools_database_is_restricted_to_its_registered_private_bridge(self):
+        app = copy.deepcopy(self.platform["applications"]["tesda-tools"])
+        validate_application("tesda-tools", app)
+        self.assertEqual(app["host_postgresql_listener"]["address"], "172.30.75.1")
+        self.assertEqual(app["host_postgresql_listener"]["database"], "tesda_tools")
+        self.assertFalse(app["container_publish"])
+        self.assertEqual(app["container_network"], "roman-platform-tesda-tools")
+        self.assertEqual(app["nginx_site"]["listen_address"], "127.0.0.1")
+
+        for field, value in (("address", "0.0.0.0"), ("subnet", "0.0.0.0/0"), ("database", "romanlms_prod")):
+            invalid = copy.deepcopy(app)
+            invalid["host_postgresql_listener"][field] = value
+            with self.subTest(field=field), self.assertRaises(RegistryError):
+                validate_application("tesda-tools", invalid)
+
     def test_schema_compatibility_evidence_is_exact_and_fail_closed(self):
         app = copy.deepcopy(self.platform["applications"]["romanlms-production"])
         validate_application("romanlms-production", app)
@@ -167,6 +182,14 @@ class ApplicationRegistryTests(unittest.TestCase):
         app = copy.deepcopy(self.examples["applications"]["sample-static-site"])
         del app["nginx_site"]
         with self.assertRaisesRegex(RegistryError, "managed loopback Nginx site"):
+            validate_application("sample-static-site", app)
+
+    def test_registered_nginx_upload_limit_is_bounded(self):
+        app = copy.deepcopy(self.examples["applications"]["sample-static-site"])
+        app["nginx_site"]["client_max_body_size"] = "30m"
+        validate_application("sample-static-site", app)
+        app["nginx_site"]["client_max_body_size"] = "251m"
+        with self.assertRaisesRegex(RegistryError, "upload limits"):
             validate_application("sample-static-site", app)
 
     def test_rejects_duplicate_registered_nginx_listener_port(self):

@@ -608,6 +608,39 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             raise RegistryError("the configured database migration adapter is unsupported")
         if database.get("migration_adapter") == "flyway" and database.get("backup_adapter") not in {"pgbackrest", "verified-dump"}:
             raise RegistryError("Flyway migrations require an approved database backup adapter")
+    host_postgresql = app.get("host_postgresql_listener")
+    if host_postgresql is not None:
+        fields = {"address", "subnet", "database", "runtime_role", "migration_role", "observer_role"}
+        try:
+            subnet = ipaddress.ip_network(app.get("network_subnet"), strict=True)
+            address = ipaddress.IPv4Address(host_postgresql.get("address"))
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise RegistryError("the private PostgreSQL listener address policy is invalid") from exc
+        if (
+            profile not in STACK_PROFILES
+            or app.get("container_network_mode", "bridge") != "bridge"
+            or not isinstance(host_postgresql, dict)
+            or set(host_postgresql) != fields
+            or not isinstance(subnet, ipaddress.IPv4Network)
+            or host_postgresql.get("subnet") != str(subnet)
+            or address != subnet.network_address + 1
+            or host_postgresql.get("database") != "tesda_tools"
+            or any(
+                not isinstance(host_postgresql.get(key), str)
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", host_postgresql[key])
+                for key in ("runtime_role", "migration_role", "observer_role")
+            )
+            or len({host_postgresql[key] for key in ("runtime_role", "migration_role", "observer_role")}) != 3
+            or not isinstance(database, dict)
+            or database.get("migration_adapter") != "flyway"
+            or app.get("database_env_file") not in app.get("secret_refs", [])
+            or app.get("migration_database_env_file") not in app.get("secret_refs", [])
+            or app.get("writer_observer_database_env_file") not in app.get("secret_refs", [])
+            or app.get("allowed_database_urls") != [
+                f"jdbc:postgresql://{address}:5432/{host_postgresql.get('database')}"
+            ]
+        ):
+            raise RegistryError("the private PostgreSQL listener must be app-scoped and match its bridge database policy")
     _validate_schema_compatibility_evidence(app)
     secrets = app.get("secret_refs", [])
     if not isinstance(secrets, list) or any(
@@ -646,12 +679,20 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
         expected_site_file = f"/etc/nginx/conf.d/roman-platform-app-{app_id}.conf"
         if (
             not isinstance(nginx_site, dict)
-            or set(nginx_site) != {"site_file", "listen_address", "listen_port"}
+            or not {"site_file", "listen_address", "listen_port"}.issubset(nginx_site)
+            or set(nginx_site) - {"site_file", "listen_address", "listen_port", "client_max_body_size"}
             or nginx_site.get("site_file") != expected_site_file
             or nginx_site.get("listen_address") != "127.0.0.1"
         ):
             raise RegistryError("registered domains require a managed loopback Nginx site")
         _port(nginx_site.get("listen_port"), "managed Nginx listener port")
+        body_size = nginx_site.get("client_max_body_size")
+        if body_size is not None and (
+            not isinstance(body_size, str)
+            or not re.fullmatch(r"[1-9][0-9]{0,2}m", body_size)
+            or int(body_size[:-1]) > 250
+        ):
+            raise RegistryError("managed Nginx upload limits must be between 1m and 250m")
         if profile in STACK_PROFILES and any(
             isinstance(route, dict) and route.get("path") != "/" for route in routes
         ):

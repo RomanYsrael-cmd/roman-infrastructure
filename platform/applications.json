@@ -1139,6 +1139,269 @@
       "storage_root": "/srv/apps/romanlms-control-plane",
       "minimum_free_gib": 10,
       "minimum_cpu_cores": 2
+    },
+    "tesda-tools": {
+      "app_id": "tesda-tools",
+      "repository": "RomanYsrael-cmd/n8n_tesda_tools",
+      "workflow_repository": "RomanYsrael-cmd/n8n_tesda_tools",
+      "workflow_path": ".github/workflows/deploy-production.yml",
+      "workflow_event": "workflow_dispatch",
+      "required_ci_workflow_file": "ci.yml",
+      "reusable_workflow_path": "RomanYsrael-cmd/roman-infrastructure/.github/workflows/deploy-application.yml",
+      "authorized_actors": [
+        "RomanYsrael-cmd"
+      ],
+      "allowed_platform_shas": [
+        "e386312fdccd56670c029a6ff3066e6d03c932dd"
+      ],
+      "production_branch": "main",
+      "environment": "production",
+      "deployment_profile": "full-stack",
+      "strategy": "blue-green",
+      "single_backend_maintenance": true,
+      "automatic_workflow_event": "workflow_run",
+      "automatic_release_enabled": false,
+      "automatic_operations": [],
+      "image_package_repository": "RomanYsrael-cmd/n8n_tesda_tools",
+      "image_source_repository": "RomanYsrael-cmd/n8n_tesda_tools",
+      "image_revision_mode": "caller",
+      "provenance_mode": "github-oidc",
+      "build": {
+        "components": {
+          "backend": {
+            "context": ".",
+            "dockerfile": "launcher/Dockerfile"
+          },
+          "worker": {
+            "context": ".",
+            "dockerfile": "launcher/Dockerfile"
+          }
+        },
+        "migrator": {
+          "context": ".",
+          "dockerfile": "ops/deploy/migration/Dockerfile",
+          "build_args": {
+            "FLYWAY_CLI_VERSION": "11.14.1"
+          }
+        }
+      },
+      "resources": {
+        "cpu_cores": 2,
+        "memory_mb": 1536,
+        "pids_limit": 256
+      },
+      "container_network": "roman-platform-tesda-tools",
+      "container_network_mode": "bridge",
+      "container_publish": false,
+      "network_subnet": "172.30.75.0/24",
+      "reserved_network_ips": [
+        "172.30.75.1"
+      ],
+      "container_restart_policy": "unless-stopped",
+      "stack_test_enabled": false,
+      "route_file": "/etc/roman-platform/nginx/active-tesda-tools.conf",
+      "private_listener_port": 7080,
+      "routes": [
+        {
+          "domain": "tools.romanlms.com",
+          "path": "/"
+        }
+      ],
+      "nginx_site": {
+        "site_file": "/etc/nginx/conf.d/roman-platform-app-tesda-tools.conf",
+        "listen_address": "127.0.0.1",
+        "listen_port": 7080,
+        "client_max_body_size": "30m"
+      },
+      "components": {
+        "backend": {
+          "image_namespace": "ghcr.io/romanysrael-cmd/tesda-tools-web",
+          "route_prefix": "/",
+          "slot_ips": {
+            "blue": "172.30.75.21",
+            "green": "172.30.75.22"
+          },
+          "container_port": 8080,
+          "container_memory": "512m",
+          "container_cpus": 0.5,
+          "pids_limit": 128,
+          "container_env_file": "/etc/roman-platform/tesda-tools/web.env",
+          "container_secret_file_mounts": [
+            {
+              "source": "/etc/roman-platform/tesda-tools/web.json",
+              "target": "/run/secrets/web.json",
+              "group_id": 10001,
+              "mode": "0440"
+            },
+            {
+              "source": "/etc/roman-platform/tesda-tools/firebase-service-account.json",
+              "target": "/run/secrets/firebase-service-account.json",
+              "group_id": 10001,
+              "mode": "0440"
+            }
+          ],
+          "container_tmpfs": [
+            "/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777"
+          ],
+          "container_environment_by_slot": {
+            "blue": {
+              "TESDA_DEPLOYMENT_MODE": "saas",
+              "TESDA_RUNTIME_COMPONENT": "web",
+              "TESDA_SAAS_CONFIG": "/run/secrets/web.json",
+              "TESDA_BIND_ADDRESS": "0.0.0.0",
+              "TESDA_PORT": "8080",
+              "TESDA_TRUSTED_PROXY_IPS": "172.30.75.1",
+              "GOOGLE_APPLICATION_CREDENTIALS": "/run/secrets/firebase-service-account.json",
+              "MODULE_BUILDER_DATA_ROOT": "/tmp/tesda/runtime",
+              "MODULE_BUILDER_USE_N8N": "false"
+            },
+            "green": {
+              "TESDA_DEPLOYMENT_MODE": "saas",
+              "TESDA_RUNTIME_COMPONENT": "web",
+              "TESDA_SAAS_CONFIG": "/run/secrets/web.json",
+              "TESDA_BIND_ADDRESS": "0.0.0.0",
+              "TESDA_PORT": "8080",
+              "TESDA_TRUSTED_PROXY_IPS": "172.30.75.1",
+              "GOOGLE_APPLICATION_CREDENTIALS": "/run/secrets/firebase-service-account.json",
+              "MODULE_BUILDER_DATA_ROOT": "/tmp/tesda/runtime",
+              "MODULE_BUILDER_USE_N8N": "false"
+            }
+          },
+          "route_health_url": "http://127.0.0.1:7080/health/saas",
+          "forwarded_proto_variable": "$http_x_forwarded_proto",
+          "proxy_read_timeout_seconds": 900,
+          "sse_enabled": true,
+          "public_health_path": "/health/saas",
+          "health_path": "/health/saas",
+          "expected_health_text": "\"status\":\"ok\"",
+          "readiness_timeout_seconds": 180
+        },
+        "worker": {
+          "image_namespace": "ghcr.io/romanysrael-cmd/tesda-tools-worker",
+          "route_prefix": "/_internal/worker/",
+          "slot_ips": {
+            "blue": "172.30.75.31",
+            "green": "172.30.75.32"
+          },
+          "container_port": 8080,
+          "container_memory": "1024m",
+          "container_cpus": 1.5,
+          "pids_limit": 128,
+          "container_env_file": "/etc/roman-platform/tesda-tools/worker.env",
+          "container_secret_file_mounts": [
+            {
+              "source": "/etc/roman-platform/tesda-tools/worker.json",
+              "target": "/run/secrets/worker.json",
+              "group_id": 10001,
+              "mode": "0440"
+            }
+          ],
+          "container_tmpfs": [
+            "/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777"
+          ],
+          "container_environment_by_slot": {
+            "blue": {
+              "TESDA_DEPLOYMENT_MODE": "saas",
+              "TESDA_RUNTIME_COMPONENT": "worker",
+              "TESDA_SAAS_CONFIG": "/run/secrets/worker.json",
+              "TESDA_BIND_ADDRESS": "0.0.0.0",
+              "TESDA_PORT": "8080",
+              "TESDA_CHECKPOINT_ROOT": "/tmp/tesda/checkpoints",
+              "MODULE_BUILDER_DATA_ROOT": "/tmp/tesda/runtime",
+              "MODULE_BUILDER_USE_N8N": "false"
+            },
+            "green": {
+              "TESDA_DEPLOYMENT_MODE": "saas",
+              "TESDA_RUNTIME_COMPONENT": "worker",
+              "TESDA_SAAS_CONFIG": "/run/secrets/worker.json",
+              "TESDA_BIND_ADDRESS": "0.0.0.0",
+              "TESDA_PORT": "8080",
+              "TESDA_CHECKPOINT_ROOT": "/tmp/tesda/checkpoints",
+              "MODULE_BUILDER_DATA_ROOT": "/tmp/tesda/runtime",
+              "MODULE_BUILDER_USE_N8N": "false"
+            }
+          },
+          "route_health_url": "http://127.0.0.1:7080/_internal/worker/health",
+          "forwarded_proto_variable": "$http_x_forwarded_proto",
+          "proxy_read_timeout_seconds": 15,
+          "public_health_path": "/_internal/worker/health",
+          "health_path": "/health/worker",
+          "expected_health_text": "worker-ok",
+          "readiness_timeout_seconds": 180
+        }
+      },
+      "database": {
+        "engine": "postgresql",
+        "migration_adapter": "flyway",
+        "backup_adapter": "pgbackrest"
+      },
+      "host_postgresql_listener": {
+        "address": "172.30.75.1",
+        "subnet": "172.30.75.0/24",
+        "database": "tesda_tools",
+        "runtime_role": "tesda_tools_app",
+        "migration_role": "tesda_tools_migrator",
+        "observer_role": "tesda_tools_observer"
+      },
+      "migration_image_namespace": "ghcr.io/romanysrael-cmd/tesda-tools-migrator",
+      "database_env_file": "/etc/roman-platform/tesda-tools/database.env",
+      "migration_database_env_file": "/etc/roman-platform/tesda-tools/migration.env",
+      "migration_database_username": "tesda_tools_migrator",
+      "writer_observer_database_env_file": "/etc/roman-platform/tesda-tools/writer-observer.env",
+      "allowed_database_urls": [
+        "jdbc:postgresql://172.30.75.1:5432/tesda_tools"
+      ],
+      "flyway_cli_version": "11.14.1",
+      "flyway_schema": "tesda_tools",
+      "schema_migration": {
+        "adapter": "flyway",
+        "execution_role": "tesda_tools_owner",
+        "max_pending": 32,
+        "writer_usernames": [
+          "tesda_tools_app"
+        ],
+        "rollback_after_migration": "forward-only",
+        "allow_initial_schema": true
+      },
+      "production_backup": {
+        "config_file": "/etc/pgbackrest/pgbackrest.conf",
+        "stanza": "roman-platform",
+        "repository": 1,
+        "timeout_seconds": 1200
+      },
+      "secret_refs": [
+        "/etc/roman-platform/tesda-tools/web.env",
+        "/etc/roman-platform/tesda-tools/worker.env",
+        "/etc/roman-platform/tesda-tools/database.env",
+        "/etc/roman-platform/tesda-tools/migration.env",
+        "/etc/roman-platform/tesda-tools/writer-observer.env",
+        "/etc/roman-platform/tesda-tools/web.json",
+        "/etc/roman-platform/tesda-tools/worker.json",
+        "/etc/roman-platform/tesda-tools/firebase-service-account.json",
+        "/etc/roman-platform/tesda-tools/monitoring.env"
+      ],
+      "minimum_available_memory_mb": 2048,
+      "required_services": [
+        "docker.service",
+        "nginx.service",
+        "postgresql@18-main.service"
+      ],
+      "state_file": "/srv/apps/tesda-tools/state/tesda-tools.json",
+      "history_file": "/srv/apps/tesda-tools/logs/deployments.jsonl",
+      "metrics_file": "/srv/apps/monitoring/textfile_collector/tesda_tools_deploy.prom",
+      "confirmation_phrases": {
+        "deploy-stack": "DEPLOY TESDA ACADEMIC TOOLS",
+        "rollback-stack": "ROLLBACK TESDA ACADEMIC TOOLS",
+        "verify-stack": "VERIFY TESDA ACADEMIC TOOLS"
+      },
+      "required_mounts": [
+        "/srv/apps",
+        "/srv/databases"
+      ],
+      "docker_root_prefix": "/srv/apps",
+      "storage_root": "/srv/apps/tesda-tools",
+      "minimum_free_gib": 10,
+      "minimum_cpu_cores": 2
     }
   }
 }

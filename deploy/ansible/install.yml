@@ -23,6 +23,14 @@
     romanlms_production_route: /etc/roman-platform/nginx/active-romanlms-production.conf
     install_romanlms_production: false
     provision_romanlms_production_alerts: false
+    install_tesda_tools: false
+    provision_tesda_tools_alerts: false
+    tesda_tools_network_name: roman-platform-tesda-tools
+    tesda_tools_network_subnet: 172.30.75.0/24
+    tesda_tools_network_gateway: 172.30.75.1
+    tesda_tools_database_config: /etc/postgresql/18/main/conf.d/roman-platform-tesda-tools.conf
+    tesda_tools_pg_hba_file: /etc/postgresql/18/main/pg_hba.conf
+    tesda_tools_pg_dropin: /etc/systemd/system/postgresql@18-main.service.d/tesda-tools-network.conf
 
   tasks:
     - name: Require a dedicated Ed25519 deployment public key
@@ -43,6 +51,7 @@
         that:
           - ansible_mounts | selectattr('mount', 'equalto', '/srv/apps') | list | length == 1
         fail_msg: /srv/apps is not mounted; no controller files will be installed.
+      tags: [tesda-tools]
 
     - name: Require the configured database and data storage mounts
       ansible.builtin.assert:
@@ -52,8 +61,16 @@
         fail_msg: /srv/databases or /srv/data is not mounted; Phase 6 remains closed.
       when: install_romanlms_phase6 | bool
 
+    - name: Require the PostgreSQL data mount for TESDA Tools
+      ansible.builtin.assert:
+        that:
+          - ansible_mounts | selectattr('mount', 'equalto', '/srv/databases') | list | length == 1
+        fail_msg: /srv/databases is not mounted; TESDA database provisioning is blocked.
+      when: install_tesda_tools | bool
+
     - name: Read service state
       ansible.builtin.service_facts:
+      tags: [tesda-tools]
 
     - name: Require the existing Docker and Nginx services
       ansible.builtin.assert:
@@ -63,6 +80,69 @@
           - ansible_facts.services['nginx.service'] is defined
           - ansible_facts.services['nginx.service'].state == 'running'
         fail_msg: Docker or Nginx is not healthy; install stopped before changing either service.
+      tags: [tesda-tools]
+
+    - name: Require the existing PostgreSQL 18 service for TESDA Tools
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['postgresql@18-main.service'] is defined
+          - ansible_facts.services['postgresql@18-main.service'].state == 'running'
+        fail_msg: PostgreSQL 18 is not healthy; TESDA Tools setup stopped before changing database configuration.
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
+    - name: Inspect the dedicated TESDA Tools Docker bridge
+      ansible.builtin.command:
+        argv: [docker, network, inspect, "{{ tesda_tools_network_name }}"]
+      register: tesda_tools_network_inspect
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
+    - name: Require any existing TESDA Tools bridge to match its private address plan
+      ansible.builtin.assert:
+        that:
+          - (tesda_tools_network_inspect.stdout | from_json | first).Driver == 'bridge'
+          - (tesda_tools_network_inspect.stdout | from_json | first).IPAM.Config | selectattr('Subnet', 'equalto', tesda_tools_network_subnet) | list | length == 1
+          - (tesda_tools_network_inspect.stdout | from_json | first).IPAM.Config | selectattr('Gateway', 'equalto', tesda_tools_network_gateway) | list | length == 1
+        fail_msg: The existing TESDA Tools network does not match the approved private bridge plan.
+      when: install_tesda_tools | bool and tesda_tools_network_inspect.rc == 0
+      tags: [tesda-tools]
+
+    - name: Create the dedicated TESDA Tools bridge
+      ansible.builtin.command:
+        argv:
+          - docker
+          - network
+          - create
+          - --driver
+          - bridge
+          - --subnet
+          - "{{ tesda_tools_network_subnet }}"
+          - --gateway
+          - "{{ tesda_tools_network_gateway }}"
+          - "{{ tesda_tools_network_name }}"
+      register: tesda_tools_network_create
+      changed_when: tesda_tools_network_create.rc == 0
+      when: install_tesda_tools | bool and tesda_tools_network_inspect.rc != 0
+      tags: [tesda-tools]
+
+    - name: Create app-scoped TESDA runtime and secret directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /srv/apps/tesda-tools, mode: "0750"}
+        - {path: /srv/apps/tesda-tools/state, mode: "0750"}
+        - {path: /srv/apps/tesda-tools/logs, mode: "0750"}
+        - {path: /etc/roman-platform/tesda-tools, mode: "0700"}
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
 
     - name: Read the configured Docker data root
       ansible.builtin.command:
@@ -74,17 +154,102 @@
       register: docker_root
       changed_when: false
       check_mode: false
+      tags: [tesda-tools]
 
     - name: Require Docker storage on the applications SSD
       ansible.builtin.assert:
         that:
           - docker_root.stdout is match('^/srv/apps(/|$)')
         fail_msg: Docker data is not on /srv/apps; controller installation is blocked.
+      tags: [tesda-tools]
+
+    - name: Ensure the PostgreSQL service drop-in directory exists for TESDA Tools
+      ansible.builtin.file:
+        path: /etc/systemd/system/postgresql@18-main.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
+    - name: Bind PostgreSQL 18 to loopback and the TESDA-only Docker gateway
+      ansible.builtin.copy:
+        dest: "{{ tesda_tools_database_config }}"
+        content: "# Managed by Roman Infrastructure; scoped to the TESDA Tools bridge.\nlisten_addresses = 'localhost,{{ tesda_tools_network_gateway }}'\n"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      notify: Restart PostgreSQL for TESDA bridge access
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
+    - name: Allow only the TESDA database roles from the dedicated bridge subnet
+      ansible.builtin.blockinfile:
+        path: "{{ tesda_tools_pg_hba_file }}"
+        marker: "# {mark} ANSIBLE Roman Platform TESDA Tools"
+        block: |
+          host tesda_tools tesda_tools_app 172.30.75.0/24 scram-sha-256
+          host tesda_tools tesda_tools_migrator 172.30.75.0/24 scram-sha-256
+          host tesda_tools tesda_tools_observer 172.30.75.0/24 scram-sha-256
+        owner: postgres
+        group: postgres
+        mode: "0640"
+        backup: true
+      notify: Restart PostgreSQL for TESDA bridge access
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
+    - name: Make PostgreSQL wait for Docker to restore its private bridge on boot
+      ansible.builtin.copy:
+        dest: "{{ tesda_tools_pg_dropin }}"
+        content: "[Unit]\nRequires=docker.service\nAfter=docker.service\n"
+        owner: root
+        group: root
+        mode: "0644"
+      notify:
+        - Reload systemd manager
+        - Restart PostgreSQL for TESDA bridge access
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
+    - name: Apply TESDA-scoped PostgreSQL listener and access configuration
+      ansible.builtin.meta: flush_handlers
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
+    - name: Verify PostgreSQL remains healthy after its scoped listener update
+      ansible.builtin.command:
+        argv: [pg_isready, --host, "{{ tesda_tools_network_gateway }}", --port, "5432"]
+      changed_when: false
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
+    - name: Install the private TESDA PostgreSQL provisioning helper
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/ansible/files/provision_tesda_tools_postgresql.py"
+        dest: /opt/roman-platform/bin/provision-tesda-tools-postgresql
+        owner: root
+        group: root
+        mode: "0750"
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
+    - name: Create the empty TESDA database, distinct roles, and protected app credentials
+      ansible.builtin.command:
+        argv: [/opt/roman-platform/bin/provision-tesda-tools-postgresql]
+      register: tesda_tools_database_setup
+      changed_when: "'changed=true' in tesda_tools_database_setup.stdout"
+      no_log: true
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
 
     - name: Inspect the existing Node Exporter textfile collector directory
       ansible.builtin.stat:
         path: "{{ node_exporter_textfile_dir }}"
       register: textfile_directory
+      tags: [tesda-tools]
 
     - name: Require the existing root-owned monitoring collector path
       ansible.builtin.assert:
@@ -95,6 +260,7 @@
           - textfile_directory.stat.gr_name == 'root'
           - textfile_directory.stat.mode == '0755'
         fail_msg: Existing Node Exporter collector path is unavailable or has unexpected ownership.
+      tags: [tesda-tools]
 
     - name: Check whether this private listener is already managed
       ansible.builtin.stat:
@@ -510,7 +676,7 @@
         group: root
         mode: "0644"
         backup: true
-      tags: [romanlms-recovery-controller]
+      tags: [romanlms-recovery-controller, roman-platform-registered-routes]
 
     - name: Install the release-scoped Flyway migration planner
       ansible.builtin.copy:
@@ -565,6 +731,7 @@
         owner: root
         group: root
         mode: "0750"
+      tags: [tesda-tools-monitoring]
 
     - name: Install the isolated Phase 6 restore bootstrap
       ansible.builtin.copy:
@@ -602,6 +769,16 @@
         mode: "0750"
       when: install_romanlms_production | bool
 
+    - name: Install the bounded TESDA Tools metric collector
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/monitoring/collect_tesda_tools.py"
+        dest: "{{ platform_root }}/bin/collect-tesda-tools"
+        owner: root
+        group: root
+        mode: "0750"
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
     - name: Add private application metrics to the existing collector schedule
       ansible.builtin.copy:
         dest: /etc/systemd/system/roman-monitoring-collector.service.d/romanlms-phase6.conf
@@ -621,6 +798,27 @@
         mode: "0644"
       notify: Reload systemd manager
       when: install_romanlms_production | bool
+
+    - name: Ensure the existing monitoring collector drop-in directory exists for TESDA Tools
+      ansible.builtin.file:
+        path: /etc/systemd/system/roman-monitoring-collector.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
+
+    - name: Add TESDA Tools metrics to the existing monitoring collector schedule
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/roman-monitoring-collector.service.d/tesda-tools.conf
+        content: "[Service]\nTimeoutStartSec=150s\nExecStart=-/usr/bin/python3 {{ platform_root }}/bin/collect-tesda-tools\n"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd manager
+      when: install_tesda_tools | bool
+      tags: [tesda-tools]
 
     - name: Install the mount-checked Phase 6 startup service
       ansible.builtin.template:
@@ -651,7 +849,7 @@
         group: root
         mode: "0644"
         backup: true
-      tags: [romanlms-recovery-controller]
+      tags: [romanlms-recovery-controller, roman-platform-registered-routes]
 
     - name: Create a closed include for each registered application route
       ansible.builtin.copy:
@@ -777,19 +975,29 @@
 
     - name: Apply and validate the private Nginx listener before alert setup
       ansible.builtin.meta: flush_handlers
+      tags: [roman-platform-registered-routes]
 
     - name: Add deployment outcome rules to the existing Telegram route
       ansible.builtin.command: >-
         {{ platform_root }}/bin/provision-grafana-alerts
         {{ '--include-phase6' if install_romanlms_phase6 | bool else '' }}
         {{ '--include-production' if provision_romanlms_production_alerts | bool else '' }}
+        {{ '--include-tesda-tools' if provision_tesda_tools_alerts | bool else '' }}
       register: deployment_alert_setup
       changed_when: "'changed=true' in deployment_alert_setup.stdout"
+      tags: [tesda-tools-monitoring]
 
   handlers:
     - name: Reload systemd manager
       ansible.builtin.systemd_service:
         daemon_reload: true
+      tags: [tesda-tools]
+
+    - name: Restart PostgreSQL for TESDA bridge access
+      ansible.builtin.service:
+        name: postgresql@18-main.service
+        state: restarted
+      tags: [tesda-tools]
 
     - name: Validate Nginx configuration
       ansible.builtin.command: nginx -t

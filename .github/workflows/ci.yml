@@ -88,7 +88,7 @@ jobs:
         working-directory: deploy/tests
         run: |
           python3 -m py_compile ../monitoring/*.py
-          python3 -m unittest test_controller.GrafanaAlertProvisioningTests test_controller.ProductionMetricsTests test_phase6_monitoring.Phase6MonitoringTests -v
+          PYTHONPATH=../.. python3 -m unittest test_controller.GrafanaAlertProvisioningTests test_controller.ProductionMetricsTests test_phase6_monitoring.Phase6MonitoringTests test_tesda_tools_monitoring.TesdaToolsMonitoringTests -v
 
       - name: Run Cloudflare proxy tests
         if: ${{ steps.changes.outputs.cloudflare == 'true' }}

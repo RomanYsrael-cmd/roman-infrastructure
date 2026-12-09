@@ -139,7 +139,12 @@ def _rule_resource(
     }
 
 
-def desired_rules(folder_uid: str, include_phase6: bool = False, include_production: bool = False) -> list[dict[str, Any]]:
+def desired_rules(
+    folder_uid: str,
+    include_phase6: bool = False,
+    include_production: bool = False,
+    include_tesda_tools: bool = False,
+) -> list[dict[str, Any]]:
     rules = [
         _rule_resource(
             name="roman-platform-deploy-failed",
@@ -342,6 +347,109 @@ def desired_rules(folder_uid: str, include_phase6: bool = False, include_product
         selected.extend(rules[2:6])
     if include_production:
         selected.extend(rules[6:])
+    if include_tesda_tools:
+        selected.extend([
+            _rule_resource(
+                name="tesda-tools-component-down",
+                title="TESDA Tools Component Down",
+                folder_uid=folder_uid,
+                query="1 - tesda_tools_component_up",
+                summary="TESDA Tools {{ $labels.app_component }} is unavailable",
+                description="The production web or worker readiness check failed on roman-server.",
+                component="tesda-tools",
+                for_duration="2m",
+            ),
+            _rule_resource(
+                name="tesda-tools-database-down",
+                title="TESDA Tools Database Unavailable",
+                folder_uid=folder_uid,
+                query="1 - tesda_tools_database_up",
+                summary="TESDA Tools cannot reach its isolated PostgreSQL database",
+                description="The application health collector could not verify the TESDA Tools PostgreSQL connection.",
+                component="tesda-tools",
+                for_duration="2m",
+            ),
+            _rule_resource(
+                name="tesda-tools-r2-down",
+                title="TESDA Tools R2 Storage Unavailable",
+                folder_uid=folder_uid,
+                query="1 - tesda_tools_r2_up",
+                summary="TESDA Tools cannot reach its R2 bucket",
+                description="The application health collector could not verify the app-scoped R2 credentials and bucket.",
+                component="tesda-tools",
+                for_duration="2m",
+            ),
+            _rule_resource(
+                name="tesda-tools-metrics-missing",
+                title="TESDA Tools Metrics Missing",
+                folder_uid=folder_uid,
+                query="1 - tesda_tools_metrics_up",
+                summary="TESDA Tools application metrics are unavailable",
+                description="The private metrics endpoint is unavailable or rejected its monitoring credential.",
+                component="tesda-tools",
+                for_duration="2m",
+            ),
+            _rule_resource(
+                name="tesda-tools-job-failures",
+                title="TESDA Tools Job Failures",
+                folder_uid=folder_uid,
+                query="tesda_tools_job_failures_recent > bool 0",
+                summary="TESDA Tools has recent failed jobs",
+                description="At least one document generation job failed in the last ten minutes.",
+                component="tesda-tools",
+                for_duration="1m",
+            ),
+            _rule_resource(
+                name="tesda-tools-http-5xx-rate",
+                title="TESDA Tools HTTP 5xx Rate High",
+                folder_uid=folder_uid,
+                query='(sum(rate(tesda_tools_http_responses_total{status=~"5.."}[5m])) / clamp_min(sum(rate(tesda_tools_http_responses_total[5m])), 0.001)) > bool 0.05',
+                summary="TESDA Tools HTTP 5xx rate is above 5%",
+                description="Application responses returned 5xx errors for five minutes.",
+                component="tesda-tools",
+                for_duration="5m",
+            ),
+            _rule_resource(
+                name="tesda-tools-container-restarts",
+                title="TESDA Tools Container Restarted",
+                folder_uid=folder_uid,
+                query="sum by (app_component) (increase(tesda_tools_container_restart_count[10m])) > bool 0",
+                summary="TESDA Tools {{ $labels.app_component }} container restarted",
+                description="An active TESDA Tools container restarted in the last ten minutes.",
+                component="tesda-tools",
+                for_duration="0s",
+            ),
+            _rule_resource(
+                name="tesda-tools-memory-pressure",
+                title="TESDA Tools Container Memory Pressure",
+                folder_uid=folder_uid,
+                query="(tesda_tools_container_memory_bytes / clamp_min(tesda_tools_container_memory_limit_bytes, 1)) > bool 0.9",
+                summary="TESDA Tools {{ $labels.app_component }} is above 90% memory use",
+                description="Container memory use stayed above 90% of its configured limit for five minutes.",
+                component="tesda-tools",
+                for_duration="5m",
+            ),
+            _rule_resource(
+                name="tesda-tools-pid-pressure",
+                title="TESDA Tools Container PID Pressure",
+                folder_uid=folder_uid,
+                query="(tesda_tools_container_pids / clamp_min(tesda_tools_container_pids_limit, 1)) > bool 0.8",
+                summary="TESDA Tools {{ $labels.app_component }} is near its PID limit",
+                description="The container is using more than 80% of its configured process limit for five minutes.",
+                component="tesda-tools",
+                for_duration="5m",
+            ),
+            _rule_resource(
+                name="tesda-tools-cpu-pressure",
+                title="TESDA Tools Container CPU Pressure",
+                folder_uid=folder_uid,
+                query="(tesda_tools_container_cpu_percent / clamp_min(tesda_tools_container_cpu_limit_cores * 100, 1)) > bool 0.9",
+                summary="TESDA Tools {{ $labels.app_component }} is near its CPU limit",
+                description="Container CPU use stayed above 90% of its configured core limit for five minutes.",
+                component="tesda-tools",
+                for_duration="5m",
+            ),
+        ])
     return selected
 
 
@@ -593,11 +701,12 @@ def _upsert_production_dashboard(password: str, folder_uid: str) -> bool:
 
 
 def main() -> int:
-    if any(argument not in {"--include-phase6", "--include-production"} for argument in sys.argv[1:]) or len(set(sys.argv[1:])) != len(sys.argv[1:]):
+    if any(argument not in {"--include-phase6", "--include-production", "--include-tesda-tools"} for argument in sys.argv[1:]) or len(set(sys.argv[1:])) != len(sys.argv[1:]):
         print("Unsupported alert provisioning option.", file=sys.stderr)
         return 1
     include_phase6 = "--include-phase6" in sys.argv[1:]
     include_production = "--include-production" in sys.argv[1:]
+    include_tesda_tools = "--include-tesda-tools" in sys.argv[1:]
     try:
         password = GRAFANA_PASSWORD_FILE.read_text(encoding="utf-8").strip()
     except OSError:
@@ -612,7 +721,7 @@ def main() -> int:
         if not isinstance(health, dict) or health.get("database") != "ok":
             raise ProvisioningError("Grafana health check did not pass.")
         folder_uid = _verify_existing_telegram_route(password)
-        changed = sum(_upsert_rule(password, item) for item in desired_rules(folder_uid, include_phase6, include_production))
+        changed = sum(_upsert_rule(password, item) for item in desired_rules(folder_uid, include_phase6, include_production, include_tesda_tools))
         if include_phase6:
             changed += int(_upsert_dashboard(password, folder_uid))
         if include_production:
