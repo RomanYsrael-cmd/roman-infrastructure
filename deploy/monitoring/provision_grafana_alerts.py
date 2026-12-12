@@ -555,7 +555,11 @@ def _upsert_rule(password: str, desired: dict[str, Any]) -> bool:
         current = api_request(item_path, password)
     else:
         labels = current.get("spec", {}).get("labels", {})
-        if labels.get("component") not in {"deployment-controller", "romanlms-production"}:
+        if labels.get("component") not in {
+            "deployment-controller",
+            "romanlms-production",
+            "tesda-tools",
+        }:
             raise ProvisioningError(f"Grafana rule UID {name} already belongs to another component; it was not changed.")
         if _matches(current, desired):
             return False
