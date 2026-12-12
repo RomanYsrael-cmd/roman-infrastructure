@@ -21,11 +21,11 @@ In the RomanLMS tailnet, add a federated OIDC identity for GitHub Actions with i
 - `ref`: `refs/heads/main`
 - `event_name`: `workflow_dispatch`
 - `workflow_ref`: `RomanYsrael-cmd/n8n_tesda_tools/.github/workflows/deploy-production.yml@refs/heads/main`
-- `job_workflow_ref`: `RomanYsrael-cmd/roman-infrastructure/.github/workflows/deploy-application.yml@<approved full commit SHA>`
+- `job_workflow_ref`: `RomanYsrael-cmd/roman-infrastructure/.github/workflows/deploy-application.yml@add23333109352466aa882afa641bd7626e3fb6c`
 
 Use the Tailscale-generated audience, grant only the `auth_keys` write scope, and allow only `tag:roman-platform-release`. The GitHub workflow pins the Tailscale action to a full commit SHA and pins the Tailscale CLI version.
 
-Add `tag:roman-platform-release` to the tailnet's tag ownership policy for administrators. Add a narrow network rule allowing that tag to connect to `100.67.102.11:22` only. Review existing policy before adding the rule: a broader existing allow rule would also apply and must not be left in place for this source tag. Do not expose SSH publicly or broaden other RomanLMS routes.
+Add `tag:roman-platform-release` to the tailnet's tag ownership policy for administrators. Add a narrow network rule allowing that tag to connect to `100.67.102.11:22` only. Review the complete existing ACL/grants policy before adding the rule: broader existing allow rules are additive and would still apply to this source tag. Preserve existing service access while ensuring this tag has no path to any other destination. Do not expose SSH publicly or broaden other RomanLMS routes.
 
 The action registers an ephemeral, pre-approved runner node for the job and logs it out at job completion. The host SSH key remains restricted to the forced `roman-deploy` controller command and is installed as a separate authorized key. Do not loosen the existing laptop key's source restriction.
 
