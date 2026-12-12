@@ -3235,6 +3235,41 @@ class GateTests(unittest.TestCase):
                 first.close()
 
 
+class AuditLogRedactionTests(unittest.TestCase):
+    def test_audit_history_omits_release_credentials_recursively(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audit_path = Path(tmp) / "deployments.jsonl"
+            app = dict(APP, history_file=str(audit_path))
+            sentinels = [
+                "github-token-sentinel",
+                "registry-token-sentinel",
+                "provenance-token-sentinel",
+                "nested-id-token-sentinel",
+                "nested-api-key-sentinel",
+                "nested-private-key-sentinel",
+            ]
+            event = {
+                "operation": "deploy",
+                "github_token": sentinels[0],
+                "registry_token": sentinels[1],
+                "provenance_token": sentinels[2],
+                "details": [
+                    {"id_token": sentinels[3]},
+                    {"api-key": sentinels[4]},
+                    {"private_key": sentinels[5]},
+                    {"phase": "verified"},
+                ],
+            }
+            with mock.patch.object(deploy, "require_storage_mounts"):
+                deploy._append_audit(app, event)
+
+            saved = json.loads(audit_path.read_text(encoding="utf-8"))
+            serialized = json.dumps(saved)
+            for secret in sentinels:
+                self.assertNotIn(secret, serialized)
+            self.assertEqual(saved, {"operation": "deploy", "details": [{}, {}, {}, {"phase": "verified"}]})
+
+
 class RouteSafetyTests(unittest.TestCase):
     def test_failed_nginx_validation_restores_previous_route(self):
         with tempfile.TemporaryDirectory() as tmp:

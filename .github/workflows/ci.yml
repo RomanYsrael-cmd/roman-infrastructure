@@ -50,7 +50,7 @@ jobs:
         working-directory: deploy/tests
         run: |
           python3 -m py_compile ../controller/roman_deploy.py ../controller/application_registry.py ../controller/forward_migration_plan.py ../controller/romanlms_ci_gate.py ../controller/oidc_provenance.py ../scripts/build_release.py ../scripts/build_artifact.py ../scripts/verify_release_request.py test_controller.py test_application_registry.py test_romanlms_ci_gate.py test_oidc_provenance.py test_release_authorization.py test_build_artifact.py
-          python3 -m unittest test_application_registry test_forward_migration_plan test_romanlms_ci_gate test_oidc_provenance test_release_authorization test_build_artifact test_controller.WorkflowContractTests test_controller.RequestValidationTests test_controller.RomanLmsContainerPolicyTests test_controller.FlywayMigrationPolicyTests test_controller.StackDeploymentTests test_controller.RomanLmsProductionPolicyTests test_controller.WorkflowOriginTests test_controller.ImageProvenanceTests -v
+          python3 -m unittest test_application_registry test_forward_migration_plan test_romanlms_ci_gate test_oidc_provenance test_release_authorization test_build_artifact test_controller.WorkflowContractTests test_controller.RequestValidationTests test_controller.RomanLmsContainerPolicyTests test_controller.FlywayMigrationPolicyTests test_controller.StackDeploymentTests test_controller.RomanLmsProductionPolicyTests test_controller.WorkflowOriginTests test_controller.ImageProvenanceTests test_controller.AuditLogRedactionTests -v
 
       - name: Exercise dynamic Flyway plans against disposable PostgreSQL
         if: ${{ steps.changes.outputs.controller == 'true' || steps.changes.outputs.configuration == 'true' }}

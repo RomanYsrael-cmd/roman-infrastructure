@@ -923,11 +923,31 @@ def _read_state(path: str) -> dict[str, Any]:
     return value
 
 
+_AUDIT_SENSITIVE_FIELDS = frozenset({"token", "authorization", "secret", "password", "api_key", "private_key"})
+
+
+def _audit_value_without_secrets(value: Any) -> Any:
+    if isinstance(value, dict):
+        safe_value = {}
+        for key, item in value.items():
+            normalized_key = str(key).lower().replace("-", "_")
+            if (
+                normalized_key in _AUDIT_SENSITIVE_FIELDS
+                or normalized_key.endswith(("_token", "_secret", "_password", "_api_key", "_private_key"))
+            ):
+                continue
+            safe_value[key] = _audit_value_without_secrets(item)
+        return safe_value
+    if isinstance(value, (list, tuple)):
+        return [_audit_value_without_secrets(item) for item in value]
+    return value
+
+
 def _append_audit(app: dict[str, Any], event: dict[str, Any]) -> None:
     require_storage_mounts(app)
     path = Path(app["history_file"])
     path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
-    safe_event = {key: value for key, value in event.items() if key not in {"github_token", "registry_token"}}
+    safe_event = _audit_value_without_secrets(event)
     with path.open("a", encoding="utf-8") as stream:
         os.chmod(path, 0o640)
         stream.write(json.dumps(safe_event, sort_keys=True) + "\n")
