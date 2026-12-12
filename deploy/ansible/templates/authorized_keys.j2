@@ -1,1 +1,4 @@
 command="/opt/roman-platform/bin/roman-deploy-ssh",restrict,from="{{ deploy_source_tailscale_ip }}" {{ deploy_public_key }}
+{% if hosted_deploy_public_key is defined and hosted_deploy_public_key %}
+command="/opt/roman-platform/bin/roman-deploy-ssh",restrict,from="100.64.0.0/10" {{ hosted_deploy_public_key }}
+{% endif %}

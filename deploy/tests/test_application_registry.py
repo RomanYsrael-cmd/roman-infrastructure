@@ -30,6 +30,25 @@ class ApplicationRegistryTests(unittest.TestCase):
     def test_installed_registry_validates(self):
         validate_registry(self.platform)
 
+    def test_release_runner_policy_supports_registered_preference_and_explicit_fallback(self):
+        app = copy.deepcopy(self.examples["applications"]["sample-static-site"])
+        validate_application("sample-static-site", app)
+        app["release_runner_policy"] = {"preferred": "github-hosted", "fallbacks": ["self-hosted"]}
+        validate_application("sample-static-site", app)
+        app["release_runner_policy"] = {"preferred": "self-hosted", "fallbacks": ["github-hosted"]}
+        validate_application("sample-static-site", app)
+        for policy in (
+            {"preferred": "runner-label", "fallbacks": []},
+            {"preferred": "github-hosted", "fallbacks": ["github-hosted"]},
+            {"preferred": "github-hosted", "fallbacks": ["self-hosted", "self-hosted"]},
+            {"preferred": "github-hosted", "fallbacks": ["self-hosted", "github-hosted"]},
+            {"preferred": "github-hosted", "fallbacks": "self-hosted"},
+            {"preferred": "github-hosted"},
+        ):
+            app["release_runner_policy"] = policy
+            with self.subTest(policy=policy), self.assertRaises(RegistryError):
+                validate_application("sample-static-site", app)
+
     def test_tesda_tools_database_is_restricted_to_its_registered_private_bridge(self):
         app = copy.deepcopy(self.platform["applications"]["tesda-tools"])
         validate_application("tesda-tools", app)

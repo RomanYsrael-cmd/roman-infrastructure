@@ -88,6 +88,15 @@ def authorize(args: argparse.Namespace) -> dict[str, Any]:
         raise AuthorizationError("The operation, application profile, or production branch is not authorized")
     if args.release_mode not in {"manual", "automatic"}:
         raise AuthorizationError("The release mode is invalid")
+    runner_selection = getattr(args, "runner_selection", "registered")
+    runner_policy = app.get("release_runner_policy", {"preferred": "self-hosted", "fallbacks": []})
+    if runner_selection not in {"registered", "github-hosted", "self-hosted"}:
+        raise AuthorizationError("The requested release runner is invalid")
+    if args.release_mode == "automatic" and runner_selection != "registered":
+        raise AuthorizationError("Automatic releases must use the root-registered release runner")
+    selected_runner = runner_policy["preferred"] if runner_selection == "registered" else runner_selection
+    if selected_runner not in {runner_policy["preferred"], *runner_policy["fallbacks"]}:
+        raise AuthorizationError("The requested release runner is not authorized by the root application policy")
     if args.release_mode == "automatic":
         if (
             app.get("automatic_release_enabled") is not True
@@ -188,6 +197,7 @@ def authorize(args: argparse.Namespace) -> dict[str, Any]:
         "operation": args.operation,
         "environment": app["environment"],
         "strategy": app["strategy"],
+        "release_runner": selected_runner,
         **({"build_system": app["artifact_build"]["system"]} if app["deployment_profile"] == "build-only" else {}),
     }
 
@@ -208,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--run-attempt", required=True)
     parser.add_argument("--release-mode", choices=("manual", "automatic"), required=True)
+    parser.add_argument("--runner-selection", choices=("registered", "github-hosted", "self-hosted"), default="registered")
     parser.add_argument("--trigger-run-id", default="")
     parser.add_argument("--trigger-run-attempt", default="")
     parser.add_argument("--confirmation", default="")

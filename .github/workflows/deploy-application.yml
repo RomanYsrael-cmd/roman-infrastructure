@@ -12,6 +12,11 @@ on:
       confirmation:
         required: true
         type: string
+      runner_selection:
+        description: Registered preference or a root-authorized fallback
+        required: false
+        type: string
+        default: registered
       platform_ref:
         description: Full SHA pinned in the caller's reusable-workflow reference
         required: true
@@ -36,11 +41,23 @@ on:
         required: false
         type: string
         default: ''
+      tailscale_oauth_client_id:
+        description: Public client ID for the registered Tailscale workload identity
+        required: false
+        type: string
+        default: ''
+      tailscale_audience:
+        description: Audience registered for the Tailscale workload identity
+        required: false
+        type: string
+        default: ''
     secrets:
       ROMAN_PLATFORM_SSH_PRIVATE_KEY:
         required: true
       ROMAN_PLATFORM_SSH_KNOWN_HOSTS:
         required: true
+      ROMAN_PLATFORM_HOSTED_SSH_PRIVATE_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -63,6 +80,7 @@ jobs:
     outputs:
       environment: ${{ steps.authorize.outputs.environment }}
       strategy: ${{ steps.authorize.outputs.strategy }}
+      release_runner: ${{ steps.authorize.outputs.release_runner }}
       registry_ref: ${{ steps.registry-snapshot.outputs.registry_ref }}
     steps:
       - name: Check out the pinned reusable-workflow code
@@ -104,6 +122,7 @@ jobs:
           PLATFORM_REF: ${{ inputs.platform_ref }}
           SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
           RELEASE_MODE: ${{ inputs.release_mode }}
+          RUNNER_SELECTION: ${{ inputs.runner_selection }}
           TRIGGER_RUN_ID: ${{ inputs.trigger_run_id }}
           TRIGGER_RUN_ATTEMPT: ${{ inputs.trigger_run_attempt }}
           SOURCE_BRANCH: ${{ github.ref_name }}
@@ -122,6 +141,7 @@ jobs:
             --workflow-sha "$WORKFLOW_SHA" --platform-sha "$PLATFORM_REF" \
             --event "$CALLER_EVENT" --actor "$CALLER_ACTOR" --run-id "$RUN_ID" \
             --run-attempt "$RUN_ATTEMPT" --release-mode "$RELEASE_MODE" \
+            --runner-selection "$RUNNER_SELECTION" \
             --trigger-run-id "$TRIGGER_RUN_ID" --trigger-run-attempt "$TRIGGER_RUN_ATTEMPT" \
             --confirmation "$CONFIRMATION" > "$RUNNER_TEMP/roman-release-authorization.json"
           python - "$RUNNER_TEMP/roman-release-authorization.json" >> "$GITHUB_OUTPUT" <<'PY'
@@ -129,6 +149,7 @@ jobs:
           value=json.load(open(sys.argv[1], encoding='utf-8'))
           print('environment=' + value['environment'])
           print('strategy=' + value['strategy'])
+          print('release_runner=' + value['release_runner'])
           PY
 
   build-release:
@@ -210,11 +231,152 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
           docker logout ghcr.io
 
+  submit-release-hosted:
+    needs: [authorize-release, build-release]
+    if: >-
+      always() && needs.authorize-release.result == 'success' &&
+      (needs.build-release.result == 'success' || needs.build-release.result == 'skipped') &&
+      needs.authorize-release.outputs.release_runner == 'github-hosted'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      packages: read
+      id-token: write
+    env:
+      APP_ID: ${{ inputs.app_id }}
+      OPERATION: ${{ inputs.operation }}
+      COMPONENT: ${{ inputs.component }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+      PLATFORM_REF: ${{ inputs.platform_ref }}
+      SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+      RELEASE_MODE: ${{ inputs.release_mode }}
+      TRIGGER_RUN_ID: ${{ inputs.trigger_run_id }}
+      TRIGGER_RUN_ATTEMPT: ${{ inputs.trigger_run_attempt }}
+      APP_ENVIRONMENT: ${{ needs.authorize-release.outputs.environment }}
+      STRATEGY: ${{ needs.authorize-release.outputs.strategy }}
+      IMAGE: ${{ needs.build-release.outputs.image }}
+      MIGRATION_IMAGE: ${{ needs.build-release.outputs.migration_image }}
+      IMAGES_JSON: ${{ needs.build-release.outputs.images }}
+      BUILD_SPEC_SHA256: ${{ needs.build-release.outputs.build_spec_sha256 }}
+      PROVENANCE_AUDIENCE: ${{ needs.build-release.outputs.provenance_audience }}
+      PLATFORM_SSH_PRIVATE_KEY: ${{ secrets.ROMAN_PLATFORM_HOSTED_SSH_PRIVATE_KEY }}
+      PLATFORM_SSH_KNOWN_HOSTS: ${{ secrets.ROMAN_PLATFORM_SSH_KNOWN_HOSTS }}
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_BRANCH: ${{ github.ref_name }}
+    steps:
+      - name: Connect an ephemeral GitHub runner to the restricted production tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ inputs.tailscale_oauth_client_id }}
+          audience: ${{ inputs.tailscale_audience }}
+          tags: tag:roman-platform-release
+          hostname: roman-platform-${{ github.run_id }}-${{ github.run_attempt }}
+          version: 1.104.4
+          use-cache: false
+          log-mode: quiet
+
+      - name: Submit the authorized immutable release through restricted SSH
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          credential_dir="$RUNNER_TEMP/roman-platform-ssh"
+          mkdir -m 0700 "$credential_dir"
+          key="$credential_dir/id_deploy"
+          known_hosts="$credential_dir/known_hosts"
+          request_file="$credential_dir/request.json"
+          cleanup() { rm -f "$key" "$known_hosts" "$request_file"; rmdir "$credential_dir" 2>/dev/null || true; }
+          trap cleanup EXIT
+          test -n "$PLATFORM_SSH_PRIVATE_KEY"
+          test -n "$PLATFORM_SSH_KNOWN_HOSTS"
+          printf '%s\n' "$PLATFORM_SSH_PRIVATE_KEY" > "$key"
+          printf '%s\n' "$PLATFORM_SSH_KNOWN_HOSTS" > "$known_hosts"
+          chmod 0600 "$key" "$known_hosts"
+          ssh-keygen -F '100.67.102.11' -f "$known_hosts" >/dev/null
+          provenance_token=''
+          if [[ -n "$PROVENANCE_AUDIENCE" ]]; then
+            provenance_token="$(python3 - <<'PY'
+          import json, os, urllib.parse, urllib.request
+          audience = os.environ['PROVENANCE_AUDIENCE']
+          request_url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+          separator = '&' if '?' in request_url else '?'
+          request_url += separator + urllib.parse.urlencode({'audience': audience})
+          request = urllib.request.Request(request_url, headers={
+              'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN'],
+          })
+          with urllib.request.urlopen(request, timeout=15) as response:
+              token = json.load(response).get('value', '')
+          if not token:
+              raise SystemExit('GitHub did not issue an image-bound OIDC token')
+          print(token)
+          PY
+          )"
+            echo "::add-mask::$provenance_token"
+          fi
+          export PROVENANCE_TOKEN="$provenance_token"
+          python3 - <<'PY' > "$request_file"
+          import json, os, urllib.request
+          request = {
+              'operation': os.environ['OPERATION'],
+              'app_id': os.environ['APP_ID'],
+              'repository': os.environ['GITHUB_REPOSITORY'],
+              'branch': os.environ['SOURCE_BRANCH'],
+              'commit_sha': os.environ['SOURCE_SHA'],
+              'workflow_sha': os.environ['GITHUB_SHA'],
+              'platform_sha': os.environ['PLATFORM_REF'],
+              'environment': os.environ['APP_ENVIRONMENT'],
+              'github_token': os.environ['GH_TOKEN'],
+              'release': {
+                  'run_id': os.environ['GITHUB_RUN_ID'],
+                  'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
+                  'actor': os.environ['GITHUB_ACTOR'],
+                  'mode': os.environ['RELEASE_MODE'],
+              },
+          }
+          if request['release']['mode'] == 'automatic':
+              request['release']['trigger_run_id'] = os.environ['TRIGGER_RUN_ID']
+              request['release']['trigger_run_attempt'] = os.environ['TRIGGER_RUN_ATTEMPT']
+          if request['operation'] in {'deploy', 'deploy-service', 'deploy-stack', 'test-stack', 'validate-database', 'unhealthy-test'}:
+              request['registry_token'] = os.environ['GH_TOKEN']
+          if os.environ.get('BUILD_SPEC_SHA256'):
+              request['build_spec_sha256'] = os.environ['BUILD_SPEC_SHA256']
+          if os.environ.get('PROVENANCE_TOKEN'):
+              request['provenance_token'] = os.environ['PROVENANCE_TOKEN']
+          operation = request['operation']
+          if operation in {'deploy', 'deploy-service'}:
+              request['image'] = os.environ['IMAGE']
+              request['strategy'] = os.environ['STRATEGY']
+          elif operation == 'deploy-stack':
+              request['strategy'] = os.environ['STRATEGY']
+              request['images'] = json.loads(os.environ['IMAGES_JSON'])
+              if os.environ.get('MIGRATION_IMAGE'):
+                  request['migration_image'] = os.environ['MIGRATION_IMAGE']
+          elif operation == 'test-stack':
+              request['component'] = os.environ['COMPONENT']
+              request['image'] = os.environ['IMAGE']
+          elif operation == 'validate-database':
+              request['migration_image'] = os.environ['MIGRATION_IMAGE']
+          elif operation == 'unhealthy-test':
+              request['image'] = os.environ['IMAGE']
+          print(json.dumps(request, separators=(',', ':')))
+          PY
+          chmod 0600 "$request_file"
+          ssh -i "$key" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$known_hosts" \
+            roman-deploy@100.67.102.11 < "$request_file"
+
   submit-release:
     needs: [authorize-release, build-release]
     if: >-
       always() && needs.authorize-release.result == 'success' &&
-      (needs.build-release.result == 'success' || needs.build-release.result == 'skipped')
+      (needs.build-release.result == 'success' || needs.build-release.result == 'skipped') &&
+      needs.authorize-release.outputs.release_runner == 'self-hosted'
     runs-on: [self-hosted, Windows, X64, roman-laptop]
     timeout-minutes: 30
     permissions:

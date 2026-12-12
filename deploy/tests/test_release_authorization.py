@@ -39,6 +39,7 @@ class ReleaseAuthorizationTests(unittest.TestCase):
             trigger_run_id="",
             trigger_run_attempt="",
             confirmation=cls.app["confirmation_phrases"]["deploy"],
+            runner_selection="registered",
         )
 
     def _responses(self, *, branch_sha: str | None = None, conclusion: str = "success"):
@@ -83,6 +84,38 @@ class ReleaseAuthorizationTests(unittest.TestCase):
         self.assertEqual(value["app_id"], "sample-static-site")
         self.assertEqual(value["source_sha"], self.source_sha)
         self.assertEqual(value["environment"], "production")
+        self.assertEqual(value["release_runner"], "self-hosted")
+
+    def test_runner_selection_requires_registered_fallback_and_is_never_overridden_automatically(self) -> None:
+        from application_registry import validate_registry
+
+        def hosted_policy(registry):
+            registry["applications"]["sample-static-site"]["release_runner_policy"] = {
+                "preferred": "github-hosted", "fallbacks": ["self-hosted"],
+            }
+            return validate_registry(registry)
+
+        hosted = self.args.__class__(**vars(self.args))
+        hosted.runner_selection = "github-hosted"
+        with mock.patch("verify_release_request.validate_registry", side_effect=hosted_policy):
+            self.assertEqual(self._authorize(hosted)["release_runner"], "github-hosted")
+
+        fallback = self.args.__class__(**vars(self.args))
+        fallback.runner_selection = "self-hosted"
+        with mock.patch("verify_release_request.validate_registry", side_effect=hosted_policy):
+            self.assertEqual(self._authorize(fallback)["release_runner"], "self-hosted")
+
+        unauthorized = self.args.__class__(**vars(self.args))
+        unauthorized.runner_selection = "github-hosted"
+        with self.assertRaisesRegex(AuthorizationError, "not authorized"):
+            self._authorize(unauthorized)
+
+        automatic = self.args.__class__(**vars(hosted))
+        automatic.release_mode = "automatic"
+        automatic.runner_selection = "self-hosted"
+        with mock.patch("verify_release_request.validate_registry", side_effect=hosted_policy):
+            with self.assertRaisesRegex(AuthorizationError, "root-registered"):
+                self._authorize(automatic)
 
     def test_rejects_stale_source_commit(self) -> None:
         with self.assertRaisesRegex(AuthorizationError, "stale"):

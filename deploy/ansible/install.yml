@@ -34,11 +34,21 @@
 
   tasks:
     - name: Require a dedicated Ed25519 deployment public key
+      tags: [deployment-identity]
       ansible.builtin.assert:
         that:
           - deploy_public_key is defined
           - deploy_public_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+')
         fail_msg: Pass only the deployment public key; never put a private key in this playbook.
+
+    - name: Validate the optional hosted-runner Ed25519 deployment public key
+      tags: [deployment-identity]
+      ansible.builtin.assert:
+        that:
+          - hosted_deploy_public_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+')
+          - hosted_deploy_public_key != deploy_public_key
+        fail_msg: Pass a distinct hosted-runner public key; never put a private key in this playbook.
+      when: hosted_deploy_public_key is defined
 
     - name: Require the verified RomanLMS runner Tailscale address
       ansible.builtin.assert:
@@ -880,6 +890,7 @@
       tags: [roman-platform-registered-routes]
 
     - name: Create the restricted deployment account
+      tags: [deployment-identity]
       ansible.builtin.user:
         name: roman-deploy
         comment: Restricted Roman platform deploy request account
@@ -891,6 +902,7 @@
         state: present
 
     - name: Create the deployment account SSH directory
+      tags: [deployment-identity]
       ansible.builtin.file:
         path: /var/lib/roman-deploy/.ssh
         state: directory
@@ -899,6 +911,7 @@
         mode: "0700"
 
     - name: Install the forced-command deployment public key
+      tags: [deployment-identity]
       ansible.builtin.template:
         src: templates/authorized_keys.j2
         dest: /var/lib/roman-deploy/.ssh/authorized_keys
@@ -907,6 +920,7 @@
         mode: "0600"
 
     - name: Install the single-command sudo rule
+      tags: [deployment-identity]
       ansible.builtin.copy:
         dest: /etc/sudoers.d/roman-platform-deploy
         owner: root

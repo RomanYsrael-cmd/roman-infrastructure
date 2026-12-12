@@ -272,6 +272,19 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
         raise RegistryError("image revision mode must explicitly bind the image to the caller or pinned platform commit")
     if app.get("workflow_event", "workflow_dispatch") not in {"workflow_dispatch", "push", "workflow_run"}:
         raise RegistryError("application release event is unsupported")
+    runner_policy = app.get("release_runner_policy", {"preferred": "self-hosted", "fallbacks": []})
+    if (
+        not isinstance(runner_policy, dict)
+        or set(runner_policy) != {"preferred", "fallbacks"}
+        or not isinstance(runner_policy.get("preferred"), str)
+        or runner_policy.get("preferred") not in {"github-hosted", "self-hosted"}
+        or not isinstance(runner_policy.get("fallbacks"), list)
+        or len(runner_policy["fallbacks"]) > 1
+        or any(not isinstance(value, str) or value not in {"github-hosted", "self-hosted"} for value in runner_policy["fallbacks"])
+        or len(set(runner_policy["fallbacks"])) != len(runner_policy["fallbacks"])
+        or runner_policy["preferred"] in runner_policy["fallbacks"]
+    ):
+        raise RegistryError("release runner policy must explicitly select a preferred runner and distinct optional fallback")
     automatic_enabled = app.get("automatic_release_enabled", False)
     automatic_operations = app.get("automatic_operations", [])
     if (
