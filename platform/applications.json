@@ -1153,8 +1153,15 @@
         "RomanYsrael-cmd"
       ],
       "allowed_platform_shas": [
+        "add23333109352466aa882afa641bd7626e3fb6c",
         "e386312fdccd56670c029a6ff3066e6d03c932dd"
       ],
+      "release_runner_policy": {
+        "preferred": "github-hosted",
+        "fallbacks": [
+          "self-hosted"
+        ]
+      },
       "production_branch": "main",
       "environment": "production",
       "deployment_profile": "full-stack",

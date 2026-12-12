@@ -52,6 +52,8 @@ class ApplicationRegistryTests(unittest.TestCase):
     def test_tesda_tools_database_is_restricted_to_its_registered_private_bridge(self):
         app = copy.deepcopy(self.platform["applications"]["tesda-tools"])
         validate_application("tesda-tools", app)
+        self.assertEqual(app["release_runner_policy"], {"preferred": "github-hosted", "fallbacks": ["self-hosted"]})
+        self.assertIn("add23333109352466aa882afa641bd7626e3fb6c", app["allowed_platform_shas"])
         self.assertEqual(app["host_postgresql_listener"]["address"], "172.30.75.1")
         self.assertEqual(app["host_postgresql_listener"]["database"], "tesda_tools")
         self.assertFalse(app["container_publish"])
