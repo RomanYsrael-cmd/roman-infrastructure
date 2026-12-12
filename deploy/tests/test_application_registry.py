@@ -53,6 +53,7 @@ class ApplicationRegistryTests(unittest.TestCase):
         app = copy.deepcopy(self.platform["applications"]["tesda-tools"])
         validate_application("tesda-tools", app)
         self.assertEqual(app["release_runner_policy"], {"preferred": "github-hosted", "fallbacks": ["self-hosted"]})
+        self.assertIn("6abd334153f129cf537c6b1b8d0e13e3baf89e8f", app["allowed_platform_shas"])
         self.assertIn("add23333109352466aa882afa641bd7626e3fb6c", app["allowed_platform_shas"])
         self.assertEqual(app["host_postgresql_listener"]["address"], "172.30.75.1")
         self.assertEqual(app["host_postgresql_listener"]["database"], "tesda_tools")

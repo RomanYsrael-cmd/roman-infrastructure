@@ -21,7 +21,7 @@ In the RomanLMS tailnet, add a federated OIDC identity for GitHub Actions with i
 - `ref`: `refs/heads/main`
 - `event_name`: `workflow_dispatch`
 - `workflow_ref`: `RomanYsrael-cmd/n8n_tesda_tools/.github/workflows/deploy-production.yml@refs/heads/main`
-- `job_workflow_ref`: `RomanYsrael-cmd/roman-infrastructure/.github/workflows/deploy-application.yml@add23333109352466aa882afa641bd7626e3fb6c`
+- `job_workflow_ref`: `RomanYsrael-cmd/roman-infrastructure/.github/workflows/deploy-application.yml@6abd334153f129cf537c6b1b8d0e13e3baf89e8f`
 
 Use the Tailscale-generated audience, grant only the `auth_keys` write scope, and allow only `tag:roman-platform-release`. The GitHub workflow pins the Tailscale action to a full commit SHA and pins the Tailscale CLI version.
 
