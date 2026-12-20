@@ -59,6 +59,7 @@ jobs:
         run: |
           python3 -m unittest discover -s deploy/romandrive-quota/tests -v
           python3 -m unittest discover -s deploy/tests -p 'test_romandrive_quota_provisioning.py' -v
+          bash deploy/tests/run_romandrive_ext4_project_quota_integration.sh
 
       - name: Exercise dynamic Flyway plans against disposable PostgreSQL
         if: ${{ steps.changes.outputs.controller == 'true' || steps.changes.outputs.configuration == 'true' }}

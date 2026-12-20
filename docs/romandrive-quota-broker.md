@@ -16,6 +16,10 @@ No task in this integration enables project quotas, edits `/etc/fstab`, unmounts
 
 The example policy is copied only when no policy file exists. It records the 100,000,000,000-byte protected floor while leaving external reservations and reservation coverage unverified. In this state, all capacity-increasing writes remain blocked. Existing data remains readable. Do not change the policy to verified until the shared-filesystem writers, Nextcloud temporary paths, upload reservations, copies, previews, trash, versions, and caches have passed the M5 audit and stress tests.
 
+## Disposable ext4 integration test
+
+Infrastructure CI runs `deploy/tests/run_romandrive_ext4_project_quota_integration.sh` only on an isolated GitHub Actions runner. It creates a small loopback ext4 image under `RUNNER_TEMP`, enables project/quota features on that disposable image, verifies project inheritance, exercises the broker's real `quotactl` adapter, confirms an over-limit write receives `EDQUOT`, lowers the limit below existing use without deleting the fixture file, and remounts to verify quota/data persistence. The script refuses to run outside GitHub Actions and removes only its temporary mount, loop device alias, and test image. This proves the kernel adapter against a disposable filesystem; it does not activate or validate quotas on `/srv/data`, verify shared-writer reservations, or test Nextcloud upload race coverage.
+
 ## Runtime and recovery
 
 Systemd socket activation creates the exact socket with mode `0660` and group `romandrive-broker`. The service is root-owned, read-only against `/srv/data`, limited to AF_UNIX, and bounded by systemd. It requires `CAP_SYS_ADMIN` for ext4 project-quota ioctls; that capability remains broad and requires explicit security review. A 15-second guard only reconciles an oversized kernel limit downward. It cannot reserve capacity from unrelated filesystem writers or guarantee a global free-space floor by itself.

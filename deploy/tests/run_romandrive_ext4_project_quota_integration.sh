@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${GITHUB_ACTIONS:-}" != "true" || "${CI:-}" != "true" ]]; then
+	printf '%s\n' 'This disposable ext4 test is restricted to an isolated GitHub Actions runner.' >&2
+	exit 2
+fi
+for command in mke2fs losetup blkid mount mountpoint chattr python3; do
+	command -v "$command" >/dev/null || {
+		printf 'Required preinstalled command is unavailable: %s\n' "$command" >&2
+		exit 2
+	}
+done
+sudo -n true
+
+runner_temp=${RUNNER_TEMP:?RUNNER_TEMP is required}
+runner_temp=$(realpath -e -- "$runner_temp")
+work_dir=$(mktemp -d -- "$runner_temp/romandrive-ext4-quota.XXXXXX")
+case "$work_dir" in
+	"$runner_temp"/romandrive-ext4-quota.*) ;;
+	*) printf '%s\n' 'Disposable quota fixture escaped RUNNER_TEMP.' >&2; exit 2 ;;
+esac
+image="$work_dir/filesystem.ext4"
+mount_dir="$work_dir/mount"
+loop_device=
+uuid_link=
+uuid_link_created=false
+cleanup() {
+	if mountpoint -q -- "$mount_dir"; then
+		sudo -n umount -- "$mount_dir" || true
+	fi
+	if [[ "$uuid_link_created" == true && -n "$uuid_link" && -L "$uuid_link" && -n "$loop_device" ]]; then
+		link_target=$(readlink -f -- "$uuid_link" || true)
+		loop_target=$(readlink -f -- "$loop_device" || true)
+		if [[ -n "$link_target" && "$link_target" == "$loop_target" ]]; then
+			sudo -n rm -- "$uuid_link"
+		fi
+	fi
+	if [[ -n "$loop_device" ]]; then
+		sudo -n losetup --detach -- "$loop_device" || true
+	fi
+	rmdir -- "$mount_dir" 2>/dev/null || true
+	rm -f -- "$image"
+	rmdir -- "$work_dir" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+truncate -s 256M -- "$image"
+sudo -n mke2fs -F -t ext4 -O project,quota "$image" >/dev/null
+loop_device=$(sudo -n losetup --find --show -- "$image")
+filesystem_uuid=$(sudo -n blkid -s UUID -o value -- "$loop_device")
+[[ "$filesystem_uuid" =~ ^[0-9a-fA-F-]{36}$ ]]
+[[ -d /dev/disk/by-uuid ]]
+uuid_link="/dev/disk/by-uuid/$filesystem_uuid"
+if [[ -e "$uuid_link" || -L "$uuid_link" ]]; then
+	if [[ "$(readlink -f -- "$uuid_link")" != "$(readlink -f -- "$loop_device")" ]]; then
+		printf '%s\n' 'Random fixture UUID unexpectedly collides with a different device alias.' >&2
+		exit 2
+	fi
+else
+	sudo -n ln -s -- "$loop_device" "$uuid_link"
+	uuid_link_created=true
+fi
+mkdir -- "$mount_dir"
+sudo -n mount -t ext4 -o prjquota -- "$loop_device" "$mount_dir"
+sudo -n mkdir -- "$mount_dir/romandrive"
+sudo -n chattr -p 42042 +P -- "$mount_dir/romandrive"
+sudo -n mkdir -- "$mount_dir/romandrive/data" "$mount_dir/romandrive/work"
+sudo -n chown root:root -- "$mount_dir/romandrive"
+
+export ROMANDRIVE_TEST_UUID="$filesystem_uuid"
+export ROMANDRIVE_TEST_MOUNT="$mount_dir"
+
+PYTHONPATH=deploy/romandrive-quota/package python3 - <<'PY'
+import errno
+import os
+import subprocess
+from pathlib import Path
+from unittest import mock
+
+from romandrive_quota import host
+
+mount = Path(os.environ["ROMANDRIVE_TEST_MOUNT"])
+project = mount / "romandrive"
+data = project / "data"
+work = project / "work"
+quota_limit = 16 * 1024 * 1024
+
+with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]), \
+     mock.patch.object(host, "MOUNT_PATH", mount), \
+     mock.patch.object(host, "PROJECT_ROOT", project):
+    host._verify_mount_and_project()
+    for directory in (project, data, work):
+        attributes = subprocess.run(
+            ["lsattr", "-p", "-d", "--", str(directory)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.split()
+        if len(attributes) < 3 or attributes[0] != str(host.PROJECT_ID) or "P" not in attributes[1]:
+            raise SystemExit(f"Project identity/inheritance was not applied to {directory}.")
+
+    host._set_project_hard_limit(quota_limit)
+    used_before, hard_limit = host._project_quota()
+    if hard_limit != quota_limit:
+        raise SystemExit("Kernel project quota did not report the exact initial hard limit.")
+
+    large_file = data / "synthetic-over-limit.bin"
+    quota_was_enforced = False
+    with large_file.open("wb", buffering=0) as output:
+        for _ in range(128):
+            try:
+                output.write(b"R" * (256 * 1024))
+                os.fsync(output.fileno())
+            except OSError as error:
+                if error.errno != errno.EDQUOT:
+                    raise
+                quota_was_enforced = True
+                break
+    if not quota_was_enforced:
+        raise SystemExit("ext4 did not reject a write beyond the project hard quota with EDQUOT.")
+
+    used_after, hard_limit = host._project_quota()
+    if not (used_before < used_after <= hard_limit):
+        raise SystemExit("Project usage did not remain inside the kernel hard quota after rejection.")
+
+    original_size = large_file.stat().st_size
+    if original_size == 0 or large_file.read_bytes()[:1] != b"R":
+        raise SystemExit("The partially uploaded fixture file was not preserved and readable.")
+
+    lowered_limit = 1 * 1024 * 1024
+    host._set_project_hard_limit(lowered_limit)
+    used_after_reduction, hard_limit = host._project_quota()
+    if hard_limit != lowered_limit or used_after_reduction < original_size:
+        raise SystemExit("Quota reduction below current use did not retain the existing project usage.")
+    if large_file.stat().st_size != original_size or large_file.read_bytes()[:1] != b"R":
+        raise SystemExit("Reducing quota deleted or damaged existing user data.")
+
+print("Disposable ext4 project quota enforced EDQUOT and preserved existing data after reduction.")
+PY
+
+sudo -n umount -- "$mount_dir"
+sudo -n mount -t ext4 -o prjquota -- "$loop_device" "$mount_dir"
+PYTHONPATH=deploy/romandrive-quota/package python3 - <<'PY'
+import os
+from pathlib import Path
+from unittest import mock
+
+from romandrive_quota import host
+
+mount = Path(os.environ["ROMANDRIVE_TEST_MOUNT"])
+project = mount / "romandrive"
+with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]), \
+     mock.patch.object(host, "MOUNT_PATH", mount), \
+     mock.patch.object(host, "PROJECT_ROOT", project):
+    host._verify_mount_and_project()
+    used, hard_limit = host._project_quota()
+    if hard_limit != 1 * 1024 * 1024 or used < hard_limit:
+        raise SystemExit("Project quota or usage did not persist across unmount/remount.")
+    if (project / "data" / "synthetic-over-limit.bin").read_bytes()[:1] != b"R":
+        raise SystemExit("User data did not persist across unmount/remount.")
+
+print("Disposable ext4 project quota and existing data persisted across unmount/remount.")
+PY
