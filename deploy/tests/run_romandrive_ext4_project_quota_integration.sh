@@ -37,7 +37,7 @@ cleanup() {
 		fi
 	fi
 	if [[ -n "$loop_device" ]]; then
-		sudo -n losetup --detach -- "$loop_device" || true
+		sudo -n losetup --detach "$loop_device" || true
 	fi
 	rmdir -- "$mount_dir" 2>/dev/null || true
 	rm -f -- "$image"
@@ -47,19 +47,29 @@ trap cleanup EXIT
 
 truncate -s 256M -- "$image"
 sudo -n mke2fs -F -t ext4 -O project,quota "$image" >/dev/null
-loop_device=$(sudo -n losetup --find --show -- "$image")
+loop_device=$(sudo -n losetup --find --show "$image")
 filesystem_uuid=$(sudo -n blkid -s UUID -o value -- "$loop_device")
 [[ "$filesystem_uuid" =~ ^[0-9a-fA-F-]{36}$ ]]
 [[ -d /dev/disk/by-uuid ]]
 uuid_link="/dev/disk/by-uuid/$filesystem_uuid"
-if [[ -e "$uuid_link" || -L "$uuid_link" ]]; then
-	if [[ "$(readlink -f -- "$uuid_link")" != "$(readlink -f -- "$loop_device")" ]]; then
-		printf '%s\n' 'Random fixture UUID unexpectedly collides with a different device alias.' >&2
-		exit 2
+loop_target=$(readlink -f -- "$loop_device")
+for attempt in 1 2 3 4 5; do
+	if [[ -e "$uuid_link" || -L "$uuid_link" ]]; then
+		if [[ "$(readlink -f -- "$uuid_link")" != "$loop_target" ]]; then
+			printf '%s\n' 'Random fixture UUID unexpectedly collides with a different device alias.' >&2
+			exit 2
+		fi
+		break
 	fi
-else
-	sudo -n ln -s -- "$loop_device" "$uuid_link"
-	uuid_link_created=true
+	if sudo -n ln -s -- "$loop_device" "$uuid_link" 2>/dev/null; then
+		uuid_link_created=true
+		break
+	fi
+	sleep 0.2
+done
+if [[ ! -L "$uuid_link" || "$(readlink -f -- "$uuid_link")" != "$loop_target" ]]; then
+	printf '%s\n' 'Could not establish the temporary filesystem UUID alias safely.' >&2
+	exit 2
 fi
 mkdir -- "$mount_dir"
 sudo -n mount -t ext4 -o prjquota -- "$loop_device" "$mount_dir"
