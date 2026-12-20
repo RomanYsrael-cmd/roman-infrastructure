@@ -126,7 +126,7 @@ with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]
     writer_gid = int(os.environ["SUDO_GID"])
     if writer_uid == 0:
         raise SystemExit("The disposable quota test needs a non-root CI writer.")
-    data.chown(writer_uid, writer_gid)
+    os.chown(data, writer_uid, writer_gid)
     writer_script = r"""
 import errno
 import json
