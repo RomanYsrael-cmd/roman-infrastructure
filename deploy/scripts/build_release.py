@@ -66,7 +66,7 @@ def _specs_for_operation(
     elif operation == "deploy-stack":
         selected = [(name, components[name], app["components"][name]["image_namespace"]) for name in sorted(components)]
     elif operation in {"deploy", "deploy-service", "unhealthy-test"}:
-        if profiles not in {"static-web", "backend-api", "worker", "scheduled-job", "stateful-service", "game-server"}:
+        if profiles not in {"static-web", "backend-api", "worker", "scheduled-job", "stateful-service", "stateful-web", "game-server"}:
             raise BuildError("A single-image release does not match the registered profile.")
         selected = [("main", components["main"], app["image_namespace"])]
     elif operation == "validate-database":

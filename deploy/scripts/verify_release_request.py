@@ -49,7 +49,7 @@ def _authorized_operation(app: dict[str, Any], operation: str, component: str) -
     if operation in {"deploy", "rollback", "unhealthy-test"}:
         return profile in {"static-web", "backend-api"}
     if operation in {"deploy-service", "rollback-service"}:
-        return profile in {"worker", "scheduled-job", "stateful-service", "game-server"}
+        return profile in {"worker", "scheduled-job", "stateful-service", "stateful-web", "game-server"}
     if operation in {"deploy-stack", "rollback-stack", "verify-stack", "refresh-stack", "test-stack"}:
         if profile not in {"full-stack", "multi-container"}:
             return False
