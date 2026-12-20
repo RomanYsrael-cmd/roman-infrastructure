@@ -46,7 +46,7 @@ cleanup() {
 trap cleanup EXIT
 
 truncate -s 256M -- "$image"
-sudo -n mke2fs -F -t ext4 -O project,quota "$image" >/dev/null
+sudo -n mke2fs -F -t ext4 -O project,quota -E quotatype=prjquota "$image" >/dev/null
 loop_device=$(sudo -n losetup --find --show "$image")
 filesystem_uuid=$(sudo -n blkid -s UUID -o value -- "$loop_device")
 [[ "$filesystem_uuid" =~ ^[0-9a-fA-F-]{36}$ ]]
@@ -101,6 +101,9 @@ with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]
      mock.patch.object(host, "MOUNT_PATH", mount), \
      mock.patch.object(host, "PROJECT_ROOT", project):
     host._verify_mount_and_project()
+    status = Path("/proc/self/status").read_text(encoding="ascii")
+    effective_caps = int(next(line.split()[1] for line in status.splitlines() if line.startswith("CapEff:")), 16)
+    print(f"Disposable quota test identity: euid={os.geteuid()} cap_sys_admin={bool(effective_caps & (1 << 21))}")
     for directory in (project, data, work):
         attributes = subprocess.run(
             ["lsattr", "-p", "-d", "--", str(directory)],
@@ -111,6 +114,7 @@ with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]
         if len(attributes) < 3 or attributes[0] != str(host.PROJECT_ID) or "P" not in attributes[1]:
             raise SystemExit(f"Project identity/inheritance was not applied to {directory}.")
 
+    print(f"Initial kernel project quota (used bytes, hard-limit bytes): {host._project_quota()}")
     host._set_project_hard_limit(quota_limit)
     used_before, hard_limit = host._project_quota()
     if hard_limit != quota_limit:
