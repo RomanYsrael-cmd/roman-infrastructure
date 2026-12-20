@@ -70,6 +70,22 @@ class ApplicationRegistryTests(unittest.TestCase):
     def test_installed_registry_validates(self):
         validate_registry(self.platform)
 
+    def test_root_registry_adds_romandrive_only_as_a_pinned_private_stateful_service(self):
+        app = self.platform["applications"]["romandrive"]
+        self.assertEqual(app["app_id"], "romandrive")
+        self.assertEqual(app["deployment_profile"], "stateful-web")
+        self.assertEqual(app["allowed_platform_shas"], ["23911b5267483dc7eaf75183e4da90388edb0e73"])
+        self.assertEqual(app["resources"], {"cpu_cores": 0.5, "memory_mb": 512, "pids_limit": 128})
+        self.assertFalse(app["container_publish"])
+        self.assertEqual(app["network_subnet"], "172.30.76.0/24")
+        self.assertEqual(app["runtime"]["database_network_subnet"], "172.30.78.0/24")
+        self.assertEqual(app["nginx_site"]["listen_address"], "127.0.0.1")
+        self.assertEqual(app["nginx_site"]["listen_port"], 18111)
+        self.assertEqual(app["runtime"]["storage_root"], "/srv/data/romandrive")
+        self.assertEqual(app["runtime"]["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
+        self.assertNotIn("automatic_release_operation", app)
+        validate_registry(self.platform)
+
     def test_release_runner_policy_supports_registered_preference_and_explicit_fallback(self):
         app = copy.deepcopy(self.examples["applications"]["sample-static-site"])
         validate_application("sample-static-site", app)
