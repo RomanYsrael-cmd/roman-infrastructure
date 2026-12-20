@@ -10,6 +10,8 @@ Use this runbook after an application and its reusable workflow are registered a
 4. If migrations are pending, verify a fresh recoverable backup and writer quiescence before execution. Ordinary releases with no pending migrations skip the backup and writer stop; the audited post-migration activation recovery below is an explicit exception and takes a fresh full backup.
 5. Do not proceed if the controller and migrator are on incompatible revisions or if the live capacity/port/routing preflight fails.
 
+For RomanDrive, also follow the [quota broker provisioning guide](romandrive-quota-broker.md). The broker remains uninstalled and inactive by default. Do not deploy the stateful-web profile until the exact HDD UUID, active ext4 project quota, inherited project ID 42042, fail-closed policy, and broker status have been verified. Filesystem feature activation is a separate maintenance operation and is not part of application rollout.
+
 ## Deploy and verify
 
 Dispatch the registered application workflow on its release branch with the root-registered operation and exact confirmation phrase. Automatic releases are permitted only for apps whose root registry explicitly enables the exact workflow-run and operation; all other apps require an owner dispatch.

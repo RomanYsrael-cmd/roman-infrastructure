@@ -33,6 +33,8 @@ The installed database adapter currently supports PostgreSQL with Flyway and eit
 
 Examples for all profiles are in [application-profiles.json](../examples/application-profiles.json). The checked-in applications registry contains the current smoke and RomanLMS registrations; candidate repositories are not automatically deployed when added to GitHub.
 
+The RomanDrive host quota broker is an opt-in infrastructure dependency. Its package, fixed systemd units, fail-closed default policy, filesystem-identity preflight, and installation tests are documented in the [quota broker provisioning guide](romandrive-quota-broker.md). Ansible does not install or activate it unless both RomanDrive-specific flags are selected; activation cannot change filesystem features and fails unless project quotas are already active on the exact registered HDD.
+
 ## Migration lifecycle
 
 For a database-backed release, the controller validates the exact immutable migrator image, obtains Flyway `info` and `validate` output, and constructs a plan from the observed schema version, applied history, pending migration filenames, and checksums. It rejects failed or unknown history, modified applied migrations, duplicate or out-of-order versions, unrelated pending changes, and a plan whose database/schema identity does not match the registered application. The target is the last version in that release's validated pending list; no V133 target is encoded in controller logic.

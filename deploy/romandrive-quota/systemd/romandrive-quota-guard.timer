@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically reconcile RomanDrive's project quota against HDD headroom
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=5s
+Unit=romandrive-quota-guard.service
+
+[Install]
+WantedBy=timers.target

@@ -13,6 +13,8 @@ class ChangeScopeTests(unittest.TestCase):
         result = classify_paths([
             "deploy/controller/roman_deploy.py",
             "deploy/controller/romanlms_ci_gate.py",
+            "deploy/romandrive-quota/package/romandrive_quota/host.py",
+            "deploy/romandrive-quota/tests/test_host_service.py",
             "deploy/scripts/build_artifact.py",
             "deploy/tests/test_build_artifact.py",
             "examples/application-profiles.json",

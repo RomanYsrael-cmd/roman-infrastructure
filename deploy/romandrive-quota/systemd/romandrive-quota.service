@@ -1,0 +1,43 @@
+[Unit]
+Description=RomanDrive fixed-scope ext4 project quota broker
+Requires=romandrive-quota.socket
+After=local-fs.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -m romandrive_quota
+Environment=PYTHONPATH=/opt/roman-drive/quota-broker
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=romandrive-quota
+StateDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=false
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_SYS_ADMIN
+SystemCallArchitectures=native
+SystemCallFilter=@system-service quotactl
+SystemCallErrorNumber=EPERM
+ReadOnlyPaths=/srv/data /dev/disk/by-uuid
+ReadWritePaths=/var/lib/romandrive-quota
+Restart=on-failure
+RestartSec=2s
+TasksMax=12
+MemoryMax=48M
+CPUQuota=5%
+
+[Install]
+WantedBy=multi-user.target

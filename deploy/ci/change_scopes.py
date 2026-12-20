@@ -38,7 +38,7 @@ def classify_paths(paths: list[str]) -> dict[str, object]:
             result["configuration"] = True
         elif path.startswith("deploy/ci/") or path.startswith("deploy/tests/test_ci_"):
             result["ci_policy"] = True
-        elif path.startswith("deploy/tests/") or path.startswith("deploy/controller/") or path.startswith("deploy/scripts/"):
+        elif path.startswith("deploy/tests/") or path.startswith("deploy/controller/") or path.startswith("deploy/scripts/") or path.startswith("deploy/romandrive-quota/"):
             result["controller"] = True
         elif path.startswith("deploy/ansible/"):
             result["ansible"] = True

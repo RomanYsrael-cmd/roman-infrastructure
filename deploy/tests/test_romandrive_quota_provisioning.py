@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+import json
+import hashlib
+from pathlib import Path
+import unittest
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PLAYBOOK = yaml.load(
+    (ROOT / "deploy" / "ansible" / "install.yml").read_text(encoding="utf-8"),
+    Loader=yaml.BaseLoader,
+)[0]
+TASKS = {
+    task["name"]: task
+    for task in PLAYBOOK["tasks"]
+    if isinstance(task, dict) and task.get("name")
+}
+BROKER = ROOT / "deploy" / "romandrive-quota"
+
+
+class RomanDriveQuotaProvisioningTests(unittest.TestCase):
+    def test_host_broker_installation_and_activation_are_opt_in(self):
+        self.assertEqual(PLAYBOOK["vars"]["install_romandrive_quota_broker"], "false")
+        self.assertEqual(PLAYBOOK["vars"]["activate_romandrive_quota_broker"], "false")
+        self.assertIn(
+            "not (activate_romandrive_quota_broker | bool) or (install_romandrive_quota_broker | bool)",
+            TASKS["Require explicit broker installation before activation"]["ansible.builtin.assert"]["that"],
+        )
+        for name in (
+            "Create the fixed RomanDrive broker group",
+            "Create root-owned RomanDrive broker directories",
+            "Verify the fixed RomanDrive broker package checksums before installation",
+            "Install the fixed RomanDrive quota broker package",
+            "Create the default fail-closed RomanDrive quota policy only when absent",
+            "Install RomanDrive quota broker systemd units",
+        ):
+            with self.subTest(task=name):
+                self.assertEqual(TASKS[name]["when"], "install_romandrive_quota_broker | bool")
+        checksum_task = TASKS["Verify the fixed RomanDrive broker package checksums before installation"]
+        self.assertEqual(checksum_task["ansible.builtin.command"]["argv"][:2], ["sha256sum", "--check"])
+        self.assertEqual(checksum_task["changed_when"], "false")
+        for name in (
+            "Activate the guarded RomanDrive quota broker socket",
+            "Activate the downward-only RomanDrive quota guard timer",
+        ):
+            with self.subTest(task=name):
+                self.assertEqual(TASKS[name]["when"], "activate_romandrive_quota_broker | bool")
+
+    def test_activation_validates_fixed_filesystem_project_and_inheritance(self):
+        mount = TASKS["Read the RomanDrive HDD mount identity before broker activation"]
+        self.assertEqual(mount["ansible.builtin.command"]["argv"][-2:], ["--target", "/srv/data"])
+        mount_assertions = TASKS["Require the exact ext4 HDD and active project-quota mount option"]["ansible.builtin.assert"]["that"]
+        joined = " ".join(mount_assertions)
+        self.assertIn("dd635258-6475-4588-b5c5-5de99eeed185", joined)
+        self.assertIn("'ext4'", joined)
+        self.assertIn("prjquota", joined)
+        self.assertIn("pquota", joined)
+        attributes = TASKS["Verify the fixed project ID and inheritance flag before broker activation"]
+        self.assertEqual(attributes["ansible.builtin.command"]["argv"], ["lsattr", "-d", "-p", "/srv/data/romandrive"])
+        project_assertions = TASKS["Require root-owned RomanDrive project ID 42042 with inheritance enabled"]["ansible.builtin.assert"]["that"]
+        self.assertTrue(any("42042" in item for item in project_assertions))
+        self.assertTrue(any("'P'" in item for item in project_assertions))
+        for name in (
+            "Read the RomanDrive HDD mount identity before broker activation",
+            "Require the exact ext4 HDD and active project-quota mount option",
+            "Read the fixed RomanDrive project directory identity before broker activation",
+            "Verify the fixed project ID and inheritance flag before broker activation",
+            "Require root-owned RomanDrive project ID 42042 with inheritance enabled",
+        ):
+            with self.subTest(task=name):
+                self.assertEqual(TASKS[name]["when"], "activate_romandrive_quota_broker | bool")
+
+    def test_policy_starts_fail_closed_and_existing_policy_is_not_overwritten(self):
+        policy = json.loads((BROKER / "quota.example.json").read_text(encoding="utf-8"))
+        self.assertEqual(policy["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
+        self.assertEqual(policy["project_root"], "/srv/data/romandrive")
+        self.assertEqual(policy["project_id"], 42042)
+        self.assertEqual(policy["protected_headroom_bytes"], 100_000_000_000)
+        self.assertFalse(policy["reservation_coverage_verified"])
+        for key in (
+            "non_romandrive_reserved_growth_bytes",
+            "pending_unallocated_upload_reservations_bytes",
+            "operational_safety_margin_bytes",
+        ):
+            self.assertIsNone(policy[key])
+        task = TASKS["Create the default fail-closed RomanDrive quota policy only when absent"]
+        self.assertEqual(task["ansible.builtin.copy"]["force"], "false")
+        installed = TASKS["Install the fixed RomanDrive quota broker package"]["ansible.builtin.copy"]
+        self.assertEqual(installed["owner"], "root")
+        self.assertEqual(installed["group"], "root")
+        self.assertEqual(installed["mode"], "0644")
+        self.assertEqual(
+            TASKS["Reject an unsafe RomanDrive quota policy file"]["ansible.builtin.assert"]["that"],
+            [
+                "romandrive_quota_policy_file.stat.isreg",
+                "romandrive_quota_policy_file.stat.uid == 0",
+                "romandrive_quota_policy_file.stat.mode == '0600'",
+            ],
+        )
+
+    def test_systemd_broker_units_remain_fixed_scope_and_tightly_bounded(self):
+        service = (BROKER / "systemd" / "romandrive-quota.service").read_text(encoding="utf-8")
+        guard = (BROKER / "systemd" / "romandrive-quota-guard.service").read_text(encoding="utf-8")
+        socket = (BROKER / "systemd" / "romandrive-quota.socket").read_text(encoding="utf-8")
+        for unit in (service, guard):
+            for required in (
+                "User=root",
+                "NoNewPrivileges=true",
+                "ProtectSystem=strict",
+                "ProtectHome=true",
+                "CapabilityBoundingSet=CAP_SYS_ADMIN",
+                "RestrictAddressFamilies=AF_UNIX",
+                "SystemCallErrorNumber=EPERM",
+            ):
+                with self.subTest(required=required):
+                    self.assertIn(required, unit)
+            self.assertNotIn("docker.sock", unit)
+            self.assertNotIn("/var/run/docker", unit)
+        self.assertIn("ListenStream=/run/roman-platform/romandrive-quota/broker.sock", socket)
+        self.assertIn("SocketGroup=romandrive-broker", socket)
+        self.assertIn("SocketMode=0660", socket)
+
+    def test_installed_source_matches_the_recorded_revision_and_checksum_manifest(self):
+        revision = (BROKER / "SOURCE_REVISION").read_text(encoding="ascii").strip()
+        self.assertRegex(revision, r"^RomanYsrael-cmd/roman-drive@[0-9a-f]{40}$")
+        sums = (BROKER / "SHA256SUMS").read_text(encoding="ascii").splitlines()
+        self.assertEqual(len(sums), 7)
+        for line in sums:
+            digest, relative = line.split("  ", 1)
+            source = BROKER / "package" / "romandrive_quota" / relative
+            with self.subTest(source=relative):
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
+                self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
+
+
+if __name__ == "__main__":
+    unittest.main()

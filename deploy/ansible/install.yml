@@ -27,6 +27,8 @@
     provision_tesda_tools_alerts: false
     install_romandrive_monitoring: false
     provision_romandrive_alerts: false
+    install_romandrive_quota_broker: false
+    activate_romandrive_quota_broker: false
     tesda_tools_network_name: roman-platform-tesda-tools
     tesda_tools_network_subnet: 172.30.75.0/24
     tesda_tools_network_gateway: 172.30.75.1
@@ -72,6 +74,182 @@
           - ansible_mounts | selectattr('mount', 'equalto', '/srv/data') | list | length == 1
         fail_msg: /srv/databases or /srv/data is not mounted; Phase 6 remains closed.
       when: install_romanlms_phase6 | bool
+
+    - name: Require explicit broker installation before activation
+      ansible.builtin.assert:
+        that:
+          - not (activate_romandrive_quota_broker | bool) or (install_romandrive_quota_broker | bool)
+        fail_msg: RomanDrive quota broker activation requires the separately selected installation tasks.
+      tags: [romandrive-quota]
+
+    - name: Read the RomanDrive HDD mount identity before broker activation
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - --noheadings
+          - --raw
+          - --output
+          - UUID,FSTYPE,OPTIONS
+          - --target
+          - /srv/data
+      register: romandrive_quota_mount
+      changed_when: false
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Require the exact ext4 HDD and active project-quota mount option
+      ansible.builtin.assert:
+        that:
+          - romandrive_quota_mount.stdout.split() | length == 3
+          - romandrive_quota_mount.stdout.split()[0] == 'dd635258-6475-4588-b5c5-5de99eeed185'
+          - romandrive_quota_mount.stdout.split()[1] == 'ext4'
+          - "'prjquota' in romandrive_quota_mount.stdout.split()[2].split(',') or 'pquota' in romandrive_quota_mount.stdout.split()[2].split(',')"
+        fail_msg: RomanDrive broker activation requires the verified HDD UUID mounted as ext4 with project quotas active.
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Read the fixed RomanDrive project directory identity before broker activation
+      ansible.builtin.stat:
+        path: /srv/data/romandrive
+        follow: false
+      register: romandrive_quota_project_root
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Verify the fixed project ID and inheritance flag before broker activation
+      ansible.builtin.command:
+        argv: [lsattr, -d, -p, /srv/data/romandrive]
+      register: romandrive_quota_project_attributes
+      changed_when: false
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Require root-owned RomanDrive project ID 42042 with inheritance enabled
+      ansible.builtin.assert:
+        that:
+          - romandrive_quota_project_root.stat.exists
+          - romandrive_quota_project_root.stat.isdir
+          - romandrive_quota_project_root.stat.uid == 0
+          - romandrive_quota_project_attributes.stdout.split() | length >= 3
+          - romandrive_quota_project_attributes.stdout.split()[0] == '42042'
+          - "'P' in romandrive_quota_project_attributes.stdout.split()[1]"
+        fail_msg: RomanDrive broker activation requires a root-owned project directory with ID 42042 and ext4 project inheritance.
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Create the fixed RomanDrive broker group
+      ansible.builtin.group:
+        name: romandrive-broker
+        gid: 42042
+        system: true
+        state: present
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Create root-owned RomanDrive broker directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /opt/roman-drive/quota-broker/romandrive_quota, mode: "0755" }
+        - { path: /etc/roman-platform/romandrive, mode: "0750" }
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Verify the fixed RomanDrive broker package checksums before installation
+      ansible.builtin.command:
+        argv:
+          - sha256sum
+          - --check
+          - "{{ platform_repo_root }}/deploy/romandrive-quota/SHA256SUMS"
+        chdir: "{{ platform_repo_root }}/deploy/romandrive-quota/package/romandrive_quota"
+      register: romandrive_quota_package_check
+      changed_when: false
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Install the fixed RomanDrive quota broker package
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-quota/package/romandrive_quota/{{ item }}"
+        dest: "/opt/roman-drive/quota-broker/romandrive_quota/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - __init__.py
+        - __main__.py
+        - guard.py
+        - host.py
+        - model.py
+        - protocol.py
+        - server.py
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Create the default fail-closed RomanDrive quota policy only when absent
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-quota/quota.example.json"
+        dest: /etc/roman-platform/romandrive/quota.json
+        owner: root
+        group: root
+        mode: "0600"
+        force: false
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Require root-only RomanDrive quota policy permissions
+      ansible.builtin.stat:
+        path: /etc/roman-platform/romandrive/quota.json
+      register: romandrive_quota_policy_file
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Reject an unsafe RomanDrive quota policy file
+      ansible.builtin.assert:
+        that:
+          - romandrive_quota_policy_file.stat.isreg
+          - romandrive_quota_policy_file.stat.uid == 0
+          - romandrive_quota_policy_file.stat.mode == '0600'
+        fail_msg: The RomanDrive quota policy must be a root-owned regular file with mode 0600.
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Install RomanDrive quota broker systemd units
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-quota/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - romandrive-quota.socket
+        - romandrive-quota.service
+        - romandrive-quota-guard.service
+        - romandrive-quota-guard.timer
+      when: install_romandrive_quota_broker | bool
+      notify: Reload systemd manager
+      tags: [romandrive-quota]
+
+    - name: Activate the guarded RomanDrive quota broker socket
+      ansible.builtin.systemd_service:
+        name: romandrive-quota.socket
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Activate the downward-only RomanDrive quota guard timer
+      ansible.builtin.systemd_service:
+        name: romandrive-quota-guard.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
 
     - name: Require the PostgreSQL data mount for TESDA Tools
       ansible.builtin.assert:
