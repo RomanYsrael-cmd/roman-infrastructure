@@ -78,10 +78,11 @@ sudo -n chattr -p 42042 +P -- "$mount_dir/romandrive"
 sudo -n mkdir -- "$mount_dir/romandrive/data" "$mount_dir/romandrive/work"
 sudo -n chown root:root -- "$mount_dir/romandrive"
 
-export ROMANDRIVE_TEST_UUID="$filesystem_uuid"
-export ROMANDRIVE_TEST_MOUNT="$mount_dir"
-
-PYTHONPATH=deploy/romandrive-quota/package python3 - <<'PY'
+sudo -n env \
+	PYTHONPATH=deploy/romandrive-quota/package \
+	ROMANDRIVE_TEST_UUID="$filesystem_uuid" \
+	ROMANDRIVE_TEST_MOUNT="$mount_dir" \
+	python3 - <<'PY'
 import errno
 import os
 import subprocess
@@ -151,7 +152,11 @@ PY
 
 sudo -n umount -- "$mount_dir"
 sudo -n mount -t ext4 -o prjquota -- "$loop_device" "$mount_dir"
-PYTHONPATH=deploy/romandrive-quota/package python3 - <<'PY'
+sudo -n env \
+	PYTHONPATH=deploy/romandrive-quota/package \
+	ROMANDRIVE_TEST_UUID="$filesystem_uuid" \
+	ROMANDRIVE_TEST_MOUNT="$mount_dir" \
+	python3 - <<'PY'
 import os
 from pathlib import Path
 from unittest import mock
