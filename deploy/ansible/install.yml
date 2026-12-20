@@ -25,6 +25,8 @@
     provision_romanlms_production_alerts: false
     install_tesda_tools: false
     provision_tesda_tools_alerts: false
+    install_romandrive_monitoring: false
+    provision_romandrive_alerts: false
     tesda_tools_network_name: roman-platform-tesda-tools
     tesda_tools_network_subnet: 172.30.75.0/24
     tesda_tools_network_gateway: 172.30.75.1
@@ -753,6 +755,39 @@
         mode: "0750"
       tags: [tesda-tools-monitoring]
 
+    - name: Install the RomanDrive privacy-safe metrics collector
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/monitoring/collect_romandrive.py"
+        dest: "{{ platform_root }}/bin/collect-romandrive-metrics"
+        owner: root
+        group: root
+        mode: "0750"
+      when: install_romandrive_monitoring | bool
+      tags: [romandrive-monitoring]
+
+    - name: Install the RomanDrive metrics collection service and timer
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/monitoring/systemd/{{ item.src }}"
+        dest: "/etc/systemd/system/{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - { src: "romandrive-metrics.service", dest: "roman-platform-romandrive-metrics.service" }
+        - { src: "romandrive-metrics.timer", dest: "roman-platform-romandrive-metrics.timer" }
+      when: install_romandrive_monitoring | bool
+      notify: Reload systemd manager
+      tags: [romandrive-monitoring]
+
+    - name: Enable the RomanDrive metrics timer
+      ansible.builtin.systemd_service:
+        name: roman-platform-romandrive-metrics.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: install_romandrive_monitoring | bool
+      tags: [romandrive-monitoring]
+
     - name: Install the isolated Phase 6 restore bootstrap
       ansible.builtin.copy:
         src: "{{ platform_repo_root }}/deploy/staging/prepare_romanlms_phase6.py"
@@ -1007,6 +1042,7 @@
         {{ '--include-phase6' if install_romanlms_phase6 | bool else '' }}
         {{ '--include-production' if provision_romanlms_production_alerts | bool else '' }}
         {{ '--include-tesda-tools' if provision_tesda_tools_alerts | bool else '' }}
+        {{ '--include-romandrive' if provision_romandrive_alerts | bool else '' }}
       register: deployment_alert_setup
       changed_when: "'changed=true' in deployment_alert_setup.stdout"
       tags: [tesda-tools-monitoring]

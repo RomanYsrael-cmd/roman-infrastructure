@@ -28,6 +28,8 @@ PRODUCTION_FOLDER_TITLE = "RomanLMS Production"
 PRODUCTION_FOLDER_UID = "romanlms-production"
 PRODUCTION_DASHBOARD_UID = "romanlms-production-app"
 PRODUCTION_DASHBOARD_TAG = "romanlms-production-managed"
+ROMANDRIVE_DASHBOARD_UID = "roman-drive-private"
+ROMANDRIVE_DASHBOARD_TAG = "romandrive-managed"
 
 
 class ProvisioningError(Exception):
@@ -96,6 +98,7 @@ def _rule_resource(
     for_duration: str = "0s",
     component: str = "deployment-controller",
     origin: str | None = None,
+    no_data_state: str = "Ok",
 ) -> dict[str, Any]:
     labels = {"component": component, "host": "roman-server", "severity": "warning"}
     if origin:
@@ -116,7 +119,7 @@ def _rule_resource(
             "labels": labels,
             "annotations": {"summary": summary, "description": description},
             "for": for_duration,
-            "noDataState": "Ok",
+            "noDataState": no_data_state,
             "execErrState": "Alerting",
             "expressions": {
                 "A": {
@@ -144,6 +147,7 @@ def desired_rules(
     include_phase6: bool = False,
     include_production: bool = False,
     include_tesda_tools: bool = False,
+    include_romandrive: bool = False,
 ) -> list[dict[str, Any]]:
     rules = [
         _rule_resource(
@@ -450,7 +454,131 @@ def desired_rules(
                 for_duration="5m",
             ),
         ])
+    if include_romandrive:
+        selected.extend(desired_romandrive_rules(folder_uid))
     return selected
+
+
+def desired_romandrive_rules(folder_uid: str) -> list[dict[str, Any]]:
+    return [
+        _rule_resource(
+            name="romandrive-collector-missing",
+            title="RomanDrive Monitoring Collector Missing",
+            folder_uid=folder_uid,
+            query="1 - romandrive_collector_up",
+            summary="RomanDrive storage monitoring is unavailable",
+            description="The privacy-safe quota and health collector has stopped publishing metrics.",
+            component="romandrive",
+            for_duration="2m",
+            no_data_state="Alerting",
+        ),
+        _rule_resource(
+            name="romandrive-application-down",
+            title="RomanDrive Application Unavailable",
+            folder_uid=folder_uid,
+            query="1 - romandrive_application_up",
+            summary="RomanDrive is not answering its private health check",
+            description="The loopback-only managed route health check has failed for two minutes.",
+            component="romandrive",
+            for_duration="2m",
+            no_data_state="Alerting",
+        ),
+        _rule_resource(
+            name="romandrive-quota-broker-down",
+            title="RomanDrive Quota Broker Unavailable",
+            folder_uid=folder_uid,
+            query="1 - romandrive_quota_broker_up",
+            summary="RomanDrive quota status cannot be verified",
+            description="The root-owned fixed-scope quota broker did not return valid status.",
+            component="romandrive",
+            for_duration="1m",
+            no_data_state="Alerting",
+        ),
+        _rule_resource(
+            name="romandrive-quota-inactive",
+            title="RomanDrive Project Quota Inactive",
+            folder_uid=folder_uid,
+            query="1 - romandrive_project_quota_active",
+            summary="RomanDrive kernel project quota is not active",
+            description="The required ext4 project quota is not verified; new RomanDrive writes must remain blocked.",
+            component="romandrive",
+            for_duration="0s",
+            no_data_state="Alerting",
+        ),
+        _rule_resource(
+            name="romandrive-write-admission-blocked",
+            title="RomanDrive New Writes Are Blocked",
+            folder_uid=folder_uid,
+            query="romandrive_writes_blocked",
+            summary="RomanDrive is preserving existing files and blocking new writes",
+            description="Storage reservations, quota state, or protected headroom do not currently permit new writes.",
+            component="romandrive",
+            for_duration="1m",
+        ),
+        _rule_resource(
+            name="romandrive-hdd-space-150gb",
+            title="RomanDrive HDD Space Below 150 GB",
+            folder_uid=folder_uid,
+            query='(node_filesystem_avail_bytes{mountpoint="/srv/data",fstype="ext4"} < bool 150000000000)',
+            summary="The RomanDrive HDD has less than 150 GB free",
+            description="Review registered storage reservations and stop approving quota increases until free space recovers.",
+            component="romandrive",
+            for_duration="2m",
+            no_data_state="Alerting",
+        ),
+        _rule_resource(
+            name="romandrive-hdd-space-120gb",
+            title="RomanDrive HDD Space Below 120 GB",
+            folder_uid=folder_uid,
+            query='(node_filesystem_avail_bytes{mountpoint="/srv/data",fstype="ext4"} < bool 120000000000)',
+            summary="The RomanDrive HDD has less than 120 GB free",
+            description="RomanDrive write admission must remain suspended while the protected reserve is threatened.",
+            component="romandrive",
+            for_duration="1m",
+            no_data_state="Alerting",
+        ),
+        _rule_resource(
+            name="romandrive-hdd-headroom-critical",
+            title="RomanDrive HDD Protected Headroom Reached",
+            folder_uid=folder_uid,
+            query='(node_filesystem_avail_bytes{mountpoint="/srv/data",fstype="ext4"} < bool 100000000000)',
+            summary="The protected 100 GB HDD headroom has been reached",
+            description="RomanDrive cannot enforce a global reserve against unrelated writers; investigate all HDD consumers immediately.",
+            component="romandrive",
+            for_duration="0s",
+            no_data_state="Alerting",
+        ),
+        _rule_resource(
+            name="romandrive-quota-usage-80-percent",
+            title="RomanDrive Quota Above 80 Percent",
+            folder_uid=folder_uid,
+            query="(romandrive_project_usage_bytes / clamp_min(romandrive_configured_quota_bytes, 1)) > bool 0.8",
+            summary="RomanDrive storage use is above 80 percent of its allocation",
+            description="Review allocation and HDD capacity before approving a quota increase.",
+            component="romandrive",
+            for_duration="5m",
+        ),
+        _rule_resource(
+            name="romandrive-quota-usage-90-percent",
+            title="RomanDrive Quota Above 90 Percent",
+            folder_uid=folder_uid,
+            query="(romandrive_project_usage_bytes / clamp_min(romandrive_configured_quota_bytes, 1)) > bool 0.9",
+            summary="RomanDrive storage use is above 90 percent of its allocation",
+            description="Prepare an owner-approved allocation review; no files are removed automatically.",
+            component="romandrive",
+            for_duration="5m",
+        ),
+        _rule_resource(
+            name="romandrive-quota-usage-95-percent",
+            title="RomanDrive Quota Above 95 Percent",
+            folder_uid=folder_uid,
+            query="(romandrive_project_usage_bytes / clamp_min(romandrive_configured_quota_bytes, 1)) > bool 0.95",
+            summary="RomanDrive storage use is above 95 percent of its allocation",
+            description="New writes will be bounded by the enforced project quota; existing media is preserved.",
+            component="romandrive",
+            for_duration="1m",
+        ),
+    ]
 
 
 def _verify_existing_telegram_route(password: str) -> str:
@@ -559,6 +687,7 @@ def _upsert_rule(password: str, desired: dict[str, Any]) -> bool:
             "deployment-controller",
             "romanlms-production",
             "tesda-tools",
+            "romandrive",
         }:
             raise ProvisioningError(f"Grafana rule UID {name} already belongs to another component; it was not changed.")
         if _matches(current, desired):
@@ -650,6 +779,46 @@ def desired_production_dashboard() -> dict[str, Any]:
     }
 
 
+def desired_romandrive_dashboard() -> dict[str, Any]:
+    panels = [
+        ("Private application health", "romandrive_application_up", "short"),
+        ("Quota broker health", "romandrive_quota_broker_up", "short"),
+        ("Project quota active", "romandrive_project_quota_active", "short"),
+        ("HDD available space", 'node_filesystem_avail_bytes{mountpoint="/srv/data",fstype="ext4"}', "bytes"),
+        ("RomanDrive project usage", "romandrive_project_usage_bytes", "bytes"),
+        ("Configured allocation", "romandrive_configured_quota_bytes", "bytes"),
+        ("Effective quota", "romandrive_effective_quota_bytes", "bytes"),
+        ("Effective write budget", "romandrive_effective_writable_bytes", "bytes"),
+        ("Maximum safe total allocation", "romandrive_maximum_safe_total_quota_bytes", "bytes"),
+        ("Quota utilization", "romandrive_project_usage_bytes / clamp_min(romandrive_configured_quota_bytes, 1)", "percentunit"),
+        ("New-write admission blocked", "romandrive_writes_blocked", "short"),
+        ("Reservation coverage verified", "romandrive_reservation_coverage_verified", "short"),
+        ("Non-RomanDrive reserved growth", "romandrive_reserved_growth_bytes", "bytes"),
+        ("Pending upload reservations", "romandrive_pending_upload_reservations_bytes", "bytes"),
+        ("Operational safety margin", "romandrive_operational_safety_margin_bytes", "bytes"),
+        ("Host disk I/O busy time", "rate(node_disk_io_time_seconds_total[5m])", "percentunit"),
+        ("Host available memory", "node_memory_MemAvailable_bytes", "bytes"),
+        ("Host CPU utilization", "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[5m]))", "percentunit"),
+    ]
+    return {
+        "uid": ROMANDRIVE_DASHBOARD_UID,
+        "title": "RomanDrive Private Storage",
+        "tags": [DASHBOARD_TAG, ROMANDRIVE_DASHBOARD_TAG],
+        "timezone": "browser",
+        "schemaVersion": 39,
+        "refresh": "30s",
+        "time": {"from": "now-24h", "to": "now"},
+        "panels": [
+            {"id": index + 1, "type": "timeseries", "title": title,
+             "gridPos": {"h": 8, "w": 12, "x": (index % 2) * 12, "y": (index // 2) * 8},
+             "datasource": {"type": "prometheus", "uid": DATASOURCE_UID},
+             "fieldConfig": {"defaults": {"unit": unit}, "overrides": []},
+             "targets": [{"refId": "A", "expr": expression, "datasource": {"type": "prometheus", "uid": DATASOURCE_UID}}]}
+            for index, (title, expression, unit) in enumerate(panels)
+        ],
+    }
+
+
 def _upsert_dashboard_resource(
     password: str,
     folder_uid: str,
@@ -704,13 +873,21 @@ def _upsert_production_dashboard(password: str, folder_uid: str) -> bool:
     )
 
 
+def _upsert_romandrive_dashboard(password: str, folder_uid: str) -> bool:
+    return _upsert_dashboard_resource(
+        password, folder_uid, desired_romandrive_dashboard(), ROMANDRIVE_DASHBOARD_TAG,
+        "Managed RomanDrive private storage and quota monitoring",
+    )
+
+
 def main() -> int:
-    if any(argument not in {"--include-phase6", "--include-production", "--include-tesda-tools"} for argument in sys.argv[1:]) or len(set(sys.argv[1:])) != len(sys.argv[1:]):
+    if any(argument not in {"--include-phase6", "--include-production", "--include-tesda-tools", "--include-romandrive"} for argument in sys.argv[1:]) or len(set(sys.argv[1:])) != len(sys.argv[1:]):
         print("Unsupported alert provisioning option.", file=sys.stderr)
         return 1
     include_phase6 = "--include-phase6" in sys.argv[1:]
     include_production = "--include-production" in sys.argv[1:]
     include_tesda_tools = "--include-tesda-tools" in sys.argv[1:]
+    include_romandrive = "--include-romandrive" in sys.argv[1:]
     try:
         password = GRAFANA_PASSWORD_FILE.read_text(encoding="utf-8").strip()
     except OSError:
@@ -725,12 +902,14 @@ def main() -> int:
         if not isinstance(health, dict) or health.get("database") != "ok":
             raise ProvisioningError("Grafana health check did not pass.")
         folder_uid = _verify_existing_telegram_route(password)
-        changed = sum(_upsert_rule(password, item) for item in desired_rules(folder_uid, include_phase6, include_production, include_tesda_tools))
+        changed = sum(_upsert_rule(password, item) for item in desired_rules(folder_uid, include_phase6, include_production, include_tesda_tools, include_romandrive))
         if include_phase6:
             changed += int(_upsert_dashboard(password, folder_uid))
         if include_production:
             production_folder_uid = _ensure_production_dashboard_folder(password)
             changed += int(_upsert_production_dashboard(password, production_folder_uid))
+        if include_romandrive:
+            changed += int(_upsert_romandrive_dashboard(password, folder_uid))
     except ProvisioningError as exc:
         print(str(exc), file=sys.stderr)
         return 1

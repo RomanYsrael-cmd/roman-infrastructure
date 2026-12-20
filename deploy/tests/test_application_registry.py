@@ -35,7 +35,9 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["runtime"]["storage_root"], "/srv/data/romandrive")
         self.assertEqual(app["runtime"]["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
         self.assertEqual(app["runtime"]["project_id"], 42042)
-        self.assertEqual(app["runtime"]["ports"][0]["bind_address"], "127.0.0.1")
+        self.assertEqual(app["runtime"]["app_http_port"], 8080)
+        self.assertEqual(app["runtime"]["app_ip"], "172.30.76.3")
+        self.assertEqual(app["database"]["network"], "roman-platform-romandrive-database")
 
         mutations = (
             ("alternate storage root", lambda item: item["runtime"].update(storage_root="/srv/data/other")),
@@ -44,9 +46,11 @@ class ApplicationRegistryTests(unittest.TestCase):
             ("wrong filesystem", lambda item: item["runtime"].update(filesystem_uuid="00000000-0000-0000-0000-000000000000")),
             ("wrong project", lambda item: item["runtime"].update(project_id=42043)),
             ("arbitrary broker socket", lambda item: item["runtime"].update(quota_broker_socket="/run/docker.sock")),
-            ("public listener", lambda item: item["runtime"]["ports"][0].update(bind_address="0.0.0.0")),
-            ("conflicting app port", lambda item: item["runtime"]["ports"][0].update(host_port=18100)),
+            ("wrong app listener", lambda item: item["runtime"].update(app_http_port=18100)),
+            ("wrong app address", lambda item: item["runtime"].update(app_ip="172.30.76.1")),
             ("alternate Docker subnet", lambda item: item.update(network_subnet="172.30.77.0/24")),
+            ("database network collision", lambda item: item["runtime"].update(database_network="roman-platform-other")),
+            ("database subnet changed", lambda item: item["runtime"].update(database_network_subnet="172.30.79.0/24")),
             ("conflicting Nginx port", lambda item: item["nginx_site"].update(listen_port=18110)),
             ("unsupported migration adapter", lambda item: item["database"].update(migration_adapter="flyway")),
             ("unsafe rollout strategy", lambda item: item.update(strategy="blue-green")),
@@ -56,6 +60,12 @@ class ApplicationRegistryTests(unittest.TestCase):
             mutate(invalid)
             with self.subTest(mutation=label), self.assertRaises(RegistryError):
                 validate_application("romandrive", invalid)
+
+    def test_romandrive_secondary_networks_participate_in_global_subnet_collision_checks(self):
+        registry = copy.deepcopy(self.examples)
+        registry["applications"]["sample-api"]["network_subnet"] = "172.30.78.0/24"
+        with self.assertRaisesRegex(RegistryError, "Docker subnet 172.30.78.0/24 overlaps"):
+            validate_registry(registry)
 
     def test_installed_registry_validates(self):
         validate_registry(self.platform)

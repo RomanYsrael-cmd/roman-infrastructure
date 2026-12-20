@@ -479,7 +479,10 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("288m", args)
         self.assertIn("--cpus", args)
         self.assertIn("0.28", args)
-        self.assertIn("127.0.0.1:18110:8080/tcp", args)
+        self.assertIn("172.30.76.3", args)
+        self.assertEqual(args[:2], ["docker", "create"])
+        self.assertNotIn("--detach", args)
+        self.assertNotIn("--publish", args)
         self.assertIn("type=bind,src=/srv/data/romandrive,dst=/var/lib/romandrive", args)
         self.assertIn("type=bind,src=/srv/apps/romandrive/html,dst=/var/www/html", args)
         self.assertIn("type=bind,src=/srv/apps/romandrive/config,dst=/var/www/html/config", args)
@@ -528,6 +531,68 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(deploy.DeploymentError, "application environment"):
                 call_with({**app_env, key: value})
 
+    def test_romandrive_route_targets_internal_app_ip_and_disables_request_buffering(self):
+        route = deploy._route_content(self.app("romandrive"), 8080)
+        self.assertIn("proxy_pass http://172.30.76.3:8080;", route)
+        self.assertIn("proxy_request_buffering off;", route)
+        self.assertIn("proxy_read_timeout 3600s;", route)
+        self.assertIn("proxy_set_header X-Forwarded-For $http_x_forwarded_for;", route)
+        self.assertNotIn("$proxy_add_x_forwarded_for", route)
+        self.assertNotIn("127.0.0.1:18110", route)
+
+    def test_romandrive_readiness_uses_the_allowlisted_private_host_and_https(self):
+        app = self.app("romandrive")
+        with mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/safe/runtime.env"), Path("/safe/db.env"))), \
+             mock.patch.object(deploy, "_env_file_values", return_value={"ROMANDRIVE_TRUSTED_DOMAIN": "drive.example.invalid"}):
+            headers = deploy._stateful_web_readiness_headers(app)
+        self.assertEqual(headers, {
+            "Host": "drive.example.invalid", "X-Forwarded-Proto": "https", "X-Forwarded-For": "127.0.0.1",
+        })
+
+    def test_romandrive_active_container_identity_rejects_ports_and_extra_networks(self):
+        app = self.app("romandrive")
+        runtime = app["runtime"]
+        commit = "a" * 40
+        image = app["image_namespace"] + "@sha256:" + DIGEST
+        name = deploy._service_container_name(app, commit)
+        release = {"commit_sha": commit, "image": image, "container": name}
+        mounts = [
+            (runtime["storage_root"], runtime["storage_container_path"], True),
+            (runtime["html_root"], runtime["html_container_path"], True),
+            (runtime["config_root"], runtime["config_container_path"], True),
+            ("/run/roman-platform/romandrive-quota", "/run/romandrive-quota", False),
+            (runtime["app_db_password_file"], "/run/secrets/romandrive_app_db_password", False),
+            (runtime["nextcloud_admin_user_file"], "/run/secrets/romandrive_admin_user", False),
+            (runtime["nextcloud_admin_password_file"], "/run/secrets/romandrive_admin_password", False),
+        ]
+        details = {
+            "Name": f"/{name}",
+            "Config": {"Image": image, "User": "33:33", "Labels": {
+                "roman.platform.app": "romandrive", "io.roman.deployment.caller-revision": commit,
+            }},
+            "HostConfig": {"ReadonlyRootfs": True, "NetworkMode": runtime["network"],
+                "RestartPolicy": {"Name": "unless-stopped"}, "Memory": 288 * 1024**2,
+                "NanoCpus": 280_000_000, "PidsLimit": 40, "CapDrop": ["ALL"],
+                "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {}},
+            "Mounts": [{"Source": source, "Destination": destination, "RW": rw} for source, destination, rw in mounts],
+            "NetworkSettings": {"Networks": {
+                runtime["network"]: {"IPAddress": runtime["app_ip"]},
+                runtime["database_network"]: {"IPAddress": runtime["app_database_ip"]},
+            }},
+        }
+        def inspect(value):
+            return subprocess.CompletedProcess([], 0, json.dumps(value), "")
+        with mock.patch.object(deploy, "run_command", return_value=inspect(details)):
+            self.assertTrue(deploy._service_container_available(app, release))
+        exposed = copy.deepcopy(details)
+        exposed["HostConfig"]["PortBindings"] = {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18110"}]}
+        with mock.patch.object(deploy, "run_command", return_value=inspect(exposed)):
+            self.assertFalse(deploy._service_container_available(app, release))
+        extra_network = copy.deepcopy(details)
+        extra_network["NetworkSettings"]["Networks"]["bridge"] = {"IPAddress": "172.17.0.9"}
+        with mock.patch.object(deploy, "run_command", return_value=inspect(extra_network)):
+            self.assertFalse(deploy._service_container_available(app, release))
+
     def test_romandrive_database_container_is_pinned_bounded_and_unpublished(self):
         app = self.app("romandrive")
         root_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o444, st_uid=0)
@@ -547,7 +612,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("--user", args)
         self.assertIn("70:70", args)
         self.assertIn("--network", args)
-        self.assertIn("roman-platform-romandrive", args)
+        self.assertIn("roman-platform-romandrive-database", args)
+        self.assertIn("172.30.78.4", args)
         self.assertIn("--memory", args)
         self.assertIn("80m", args)
         self.assertIn("--cpus", args)
@@ -556,7 +622,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("24", args)
         self.assertIn("docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5", args)
         self.assertNotIn("--publish", args)
-        self.assertIn("type=bind,src=/srv/apps/romandrive/postgresql,dst=/var/lib/postgresql", args)
+        self.assertIn("type=bind,src=/srv/databases/romandrive/postgresql,dst=/var/lib/postgresql", args)
         self.assertIn("type=bind,src=/etc/roman-platform/romandrive/postgres-admin-password,dst=/run/secrets/romandrive_postgres_admin_password,readonly", args)
         self.assertIn("type=bind,src=/etc/roman-platform/romandrive/postgres-app-password,dst=/run/secrets/romandrive_app_db_password,readonly", args)
         self.assertIn("type=bind,src=/etc/roman-platform/romandrive/postgres-backup-password,dst=/run/secrets/romandrive_backup_db_password,readonly", args)
@@ -567,13 +633,13 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         with mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/safe/runtime.env"), Path("/safe/postgres.env"))), \
              mock.patch.object(deploy, "_secure_romandrive_secret_file", return_value=Path("/safe/secret")), \
              mock.patch.object(Path, "lstat", return_value=root_file), \
-             mock.patch.object(Path, "mkdir"), mock.patch.object(Path, "chmod"), mock.patch.object(Path, "iterdir", return_value=iter([Path("/srv/apps/romandrive/postgresql/unknown")])), \
+             mock.patch.object(Path, "mkdir"), mock.patch.object(Path, "chmod"), mock.patch.object(Path, "iterdir", return_value=iter([Path("/srv/databases/romandrive/postgresql/unknown")])), \
              mock.patch.object(deploy.os, "chown", create=True):
             with self.assertRaisesRegex(deploy.DeploymentError, "does not identify a PostgreSQL 18 data directory"):
                 deploy._stateful_web_database_container_args(app)
 
     def test_romandrive_route_allows_large_streamed_private_transfers(self):
-        route = deploy._route_content(self.app("romandrive"), 18110)
+        route = deploy._route_content(self.app("romandrive"), 8080)
         self.assertIn("client_max_body_size 0;", route)
         self.assertIn("client_body_timeout 3600s;", route)
         self.assertIn("proxy_request_buffering off;", route)
@@ -662,6 +728,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             "secret_refs": ["/etc/roman-platform/romandrive/runtime.env"],
             "runtime": {
                 "network": "roman-platform-romandrive",
+                "database_network": "roman-platform-romandrive-database",
                 "uid": 33,
                 "gid": 33,
                 "secret_gid": 42043,
@@ -675,7 +742,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("docker run --rm --name roman-platform-romandrive-cron", service)
         self.assertIn("--memory 72m --cpus 0.05", service)
         self.assertIn("--pids-limit 16", service)
-        self.assertIn("--network roman-platform-romandrive --user 33:33", service)
+        self.assertIn("--network roman-platform-romandrive-database --user 33:33", service)
         self.assertIn("--entrypoint php", service)
         self.assertIn("dst=/var/www/html,readonly", service)
         self.assertNotIn("postgres-app-password", service)
@@ -843,44 +910,75 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
 
     def test_romandrive_network_must_match_the_registered_private_subnet(self):
         app = self.app("romandrive")
-        network = {"Driver": "bridge", "Internal": True, "Labels": {"roman.platform.app": "romandrive"},
-                   "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.1"}]}}
-        with mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(network), "")):
+        runtime = app["runtime"]
+        specs = {
+            runtime["network"]: (runtime["network_subnet"], "172.30.76.1", True, {}),
+            runtime["database_network"]: (runtime["database_network_subnet"], "172.30.78.1", True, {}),
+        }
+        def inspect(args, **_kwargs):
+            name = args[-1]
+            subnet, gateway, internal, options = specs[name]
+            payload = {"Driver": "bridge", "Scope": "local", "Internal": internal,
+                       "Labels": {"roman.platform.app": "romandrive", "roman.platform.managed-by": "roman-infrastructure"},
+                       "IPAM": {"Config": [{"Subnet": subnet, "Gateway": gateway}]}, "Options": options}
+            return subprocess.CompletedProcess([], 0, json.dumps(payload), "")
+        with mock.patch.object(deploy, "run_command", side_effect=inspect) as run:
             deploy._service_network(app)
-        network["IPAM"]["Config"][0]["Subnet"] = "172.30.75.0/24"
-        with mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(network), "")):
+        self.assertEqual(run.call_count, 2)
+        invalid_network = {"Driver": "bridge", "Scope": "local", "Internal": True,
+                           "Labels": {"roman.platform.app": "romandrive", "roman.platform.managed-by": "roman-infrastructure"},
+                           "IPAM": {"Config": [{"Subnet": "172.30.75.0/24", "Gateway": "172.30.76.1"}]}, "Options": {}}
+        with mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(invalid_network), "")):
             with self.assertRaisesRegex(deploy.DeploymentError, "exact registered identity and subnet"):
-                deploy._service_network(app)
+                deploy._ensure_stateful_web_bridge(
+                    app, name=app["runtime"]["network"], subnet=app["runtime"]["network_subnet"],
+                    gateway="172.30.76.1", internal=True,
+                )
 
-    def test_romandrive_network_creation_requests_an_internal_exact_subnet(self):
+    def test_romandrive_network_creation_requests_two_internal_bridges(self):
         app = self.app("romandrive")
-        responses = [
-            subprocess.CompletedProcess([], 1, "", "Error: No such network: roman-platform-romandrive"),
-            subprocess.CompletedProcess([], 0, "created-network-id", ""),
+        runtime = app["runtime"]
+        network_specs = [
+            (runtime["network"], runtime["network_subnet"], "172.30.76.1", True, False),
+            (runtime["database_network"], runtime["database_network_subnet"], "172.30.78.1", True, False),
         ]
+        responses = []
+        for name, subnet, gateway, internal, no_masquerade in network_specs:
+            responses.extend([
+                subprocess.CompletedProcess([], 1, "", f"Error: No such network: {name}"),
+                subprocess.CompletedProcess([], 0, "created-network-id", ""),
+                subprocess.CompletedProcess([], 0, json.dumps({
+                    "Driver": "bridge", "Scope": "local", "Internal": internal,
+                    "Labels": {"roman.platform.app": "romandrive", "roman.platform.managed-by": "roman-infrastructure"},
+                    "IPAM": {"Config": [{"Subnet": subnet, "Gateway": gateway}]},
+                    "Options": {"com.docker.network.bridge.enable_ip_masquerade": "false"} if no_masquerade else {},
+                }), ""),
+            ])
         with mock.patch.object(deploy, "run_command", side_effect=responses) as run:
             deploy._service_network(app)
-        create_args = run.call_args_list[1].args[0]
-        self.assertIn("--internal", create_args)
-        self.assertIn("--subnet", create_args)
-        self.assertIn("172.30.76.0/24", create_args)
-        self.assertIn("--gateway", create_args)
-        self.assertIn("172.30.76.1", create_args)
+        create_args = [call.args[0] for call in run.call_args_list if call.args[0][:3] == ["docker", "network", "create"]]
+        self.assertEqual(len(create_args), 2)
+        self.assertIn("--internal", create_args[0])
+        self.assertIn("172.30.76.0/24", create_args[0])
+        self.assertIn("172.30.78.0/24", create_args[1])
 
     def test_romandrive_network_malformed_identity_fails_closed(self):
         app = self.app("romandrive")
         malformed_networks = (
-            {"Driver": "bridge", "Labels": {"roman.platform.app": "romandrive"}, "IPAM": None},
-            {"Driver": "bridge", "Internal": False, "Labels": {"roman.platform.app": "romandrive"}, "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.1"}]}},
-            {"Driver": "bridge", "Internal": True, "Labels": {"roman.platform.app": "romandrive"}, "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.254"}]}},
-            {"Driver": "bridge", "Labels": None, "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.1"}]}},
-            {"Driver": "bridge", "Labels": {"roman.platform.app": "romandrive"}, "IPAM": {"Config": [None]}},
+            {"Driver": "bridge", "Scope": "local", "Internal": True, "Labels": {"roman.platform.app": "romandrive", "roman.platform.managed-by": "roman-infrastructure"}, "IPAM": None, "Options": {}},
+            {"Driver": "bridge", "Scope": "local", "Internal": False, "Labels": {"roman.platform.app": "romandrive", "roman.platform.managed-by": "roman-infrastructure"}, "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.1"}]}, "Options": {}},
+            {"Driver": "bridge", "Scope": "local", "Internal": True, "Labels": {"roman.platform.app": "romandrive", "roman.platform.managed-by": "roman-infrastructure"}, "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.254"}]}, "Options": {}},
+            {"Driver": "bridge", "Scope": "local", "Internal": True, "Labels": None, "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.1"}]}, "Options": {}},
+            {"Driver": "bridge", "Scope": "local", "Internal": True, "Labels": {"roman.platform.app": "romandrive", "roman.platform.managed-by": "roman-infrastructure"}, "IPAM": {"Config": [None]}, "Options": {}},
         )
         for network in malformed_networks:
             with self.subTest(network=network), \
                  mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(network), "")), \
                  self.assertRaisesRegex(deploy.DeploymentError, "exact registered identity and subnet"):
-                deploy._service_network(app)
+                deploy._ensure_stateful_web_bridge(
+                    app, name=app["runtime"]["network"], subnet=app["runtime"]["network_subnet"],
+                    gateway="172.30.76.1", internal=True,
+                )
 
     def test_service_container_args_enforce_resources_secrets_and_udp_ports(self):
         app = self.app("sample-game-server")

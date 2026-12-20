@@ -1347,11 +1347,11 @@ def _stateful_web_database_env(app: dict[str, Any]) -> tuple[Path, Path]:
 
 
 def _stateful_web_database_container_args(app: dict[str, Any]) -> list[str]:
-    database, runtime = app["database"], app["runtime"]
+    database = app["database"]
     _, database_env = _stateful_web_database_env(app)
     root = Path(database["storage_root"])
-    if root != Path("/srv/apps/romandrive/postgresql") or root.parent.is_symlink() or root.is_symlink():
-        raise DeploymentError("RomanDrive PostgreSQL storage is outside its canonical app SSD directory.")
+    if root != Path("/srv/databases/romandrive/postgresql") or root.parent.is_symlink() or root.is_symlink():
+        raise DeploymentError("RomanDrive PostgreSQL storage is outside its canonical database SSD directory.")
     root.mkdir(parents=True, exist_ok=True, mode=0o770)
     os.chown(root, 0, database["gid"])
     root.chmod(0o770)
@@ -1384,7 +1384,7 @@ def _stateful_web_database_container_args(app: dict[str, Any]) -> list[str]:
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
         "--pids-limit", str(resources["pids_limit"]),
         "--memory", f"{resources['memory_mb']}m", "--cpus", str(resources["cpu_cores"]),
-        "--network", runtime["network"], "--user", f"{database['uid']}:{database['gid']}",
+        "--network", database["network"], "--ip", database["network_ip"], "--user", f"{database['uid']}:{database['gid']}",
         "--env", "PGDATA=/var/lib/postgresql/18/docker",
         "--group-add", str(database["secret_gid"]),
         "--group-add", str(database["backup_secret_gid"]),
@@ -1442,7 +1442,7 @@ def _stateful_web_database_identity(app: dict[str, Any]) -> dict[str, Any]:
         or labels.get("roman.platform.profile") != "stateful-web"
         or labels.get("roman.platform.component") != "database"
         or host.get("ReadonlyRootfs") is not True
-        or host.get("NetworkMode") != runtime["network"]
+        or host.get("NetworkMode") != database["network"]
         or host.get("RestartPolicy", {}).get("Name") != "unless-stopped"
         or host.get("Memory") != database["resources"]["memory_mb"] * 1024**2
         or host.get("NanoCpus") != int(database["resources"]["cpu_cores"] * 1_000_000_000)
@@ -1450,7 +1450,9 @@ def _stateful_web_database_identity(app: dict[str, Any]) -> dict[str, Any]:
         or host.get("PortBindings") not in (None, {})
         or actual_mounts != expected_mounts
         or not isinstance(networks, dict)
-        or set(networks) != {runtime["network"]}
+        or set(networks) != {database["network"]}
+        or not isinstance(networks.get(database["network"]), dict)
+        or networks[database["network"]].get("IPAddress") != database["network_ip"]
     ):
         raise DeploymentError("RomanDrive PostgreSQL container does not match its exact isolated identity and resource policy.")
     return {"status": state.get("Status"), "health": state.get("Health", {}).get("Status") if isinstance(state.get("Health"), dict) else "missing"}
@@ -1509,7 +1511,7 @@ def _stateful_web_cron_unit_content(app: dict[str, Any], image: str) -> tuple[st
         "--pids-limit", str(cron_resources["pids_limit"]),
         "--memory", f"{cron_resources['memory_mb']}m",
         "--cpus", str(cron_resources["cpu_cores"]),
-        "--network", runtime["network"], "--user", f"{runtime['uid']}:{runtime['gid']}",
+        "--network", runtime["database_network"], "--user", f"{runtime['uid']}:{runtime['gid']}",
         "--label", "roman.platform.app=romandrive",
         "--label", "roman.platform.profile=stateful-web",
         "--label", "roman.platform.component=cron",
@@ -1626,12 +1628,12 @@ def _container_name(app: dict[str, Any], slot: str, commit_sha: str) -> str:
     return f"roman-platform-{app['app_id']}-{slot}-{commit_sha[:12]}"
 
 
-def _wait_http(url: str, expected_text: str, timeout_seconds: int) -> None:
+def _wait_http(url: str, expected_text: str, timeout_seconds: int, headers: dict[str, str] | None = None) -> None:
     deadline = time.monotonic() + timeout_seconds
     last_error = "no response"
     while time.monotonic() < deadline:
         try:
-            req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+            req = urllib.request.Request(url, headers={"Cache-Control": "no-cache", **(headers or {})})
             with urllib.request.urlopen(req, timeout=2) as response:
                 body = response.read(8192).decode("utf-8", errors="replace")
                 if response.status == 200 and expected_text in body:
@@ -1737,11 +1739,14 @@ def _format_candidate_startup_diagnostic(diagnostic: dict[str, Any]) -> str:
 
 def _route_content(app: dict[str, Any], port: int) -> str:
     if app.get("deployment_profile") == "stateful-web":
+        runtime = app["runtime"]
+        if runtime.get("app_ip") != "172.30.76.3" or runtime.get("app_http_port") != 8080 or port != 8080:
+            raise DeploymentError("The RomanDrive Nginx upstream identity is invalid.")
         return (
-            f"proxy_pass http://127.0.0.1:{port};\n"
+            f"proxy_pass http://{runtime['app_ip']}:{runtime['app_http_port']};\n"
             "proxy_set_header Host $host;\n"
-            "proxy_set_header X-Real-IP $remote_addr;\n"
-            "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+            "proxy_set_header X-Real-IP $http_x_forwarded_for;\n"
+            "proxy_set_header X-Forwarded-For $http_x_forwarded_for;\n"
             "proxy_set_header X-Forwarded-Proto https;\n"
             "client_max_body_size 0;\n"
             "client_body_timeout 3600s;\n"
@@ -1929,7 +1934,7 @@ def _stateful_web_initialize_route(app: dict[str, Any]) -> str:
         except (OSError, UnicodeDecodeError) as exc:
             raise DeploymentError("The RomanDrive managed Nginx file is unreadable.") from exc
         if path == route_path:
-            if content not in {"return 503;\n", _route_content(app, app["runtime"]["ports"][0]["host_port"])}:
+            if content not in {"return 503;\n", _route_content(app, app["runtime"]["app_http_port"])}:
                 raise DeploymentError("The RomanDrive active route contains unmanaged content.")
             previous_route = content
         else:
@@ -1959,7 +1964,7 @@ def _stateful_web_initialize_route(app: dict[str, Any]) -> str:
 
 
 def _set_stateful_web_route(app: dict[str, Any], content: str) -> str:
-    if app.get("deployment_profile") != "stateful-web" or content not in {"return 503;\n", _route_content(app, app["runtime"]["ports"][0]["host_port"])}:
+    if app.get("deployment_profile") != "stateful-web" or content not in {"return 503;\n", _route_content(app, app["runtime"]["app_http_port"])}:
         raise DeploymentError("The RomanDrive route transition is not registered.")
     route_path = Path(app["route_file"])
     try:
@@ -1971,7 +1976,10 @@ def _set_stateful_web_route(app: dict[str, Any], content: str) -> str:
         run_command(["nginx", "-t"], timeout=20)
         run_command(["systemctl", "reload", "nginx"], timeout=20)
         if content != "return 503;\n":
-            _wait_http(app["route_health_url"], app["expected_health_text"], app["readiness_timeout_seconds"])
+            _wait_http(
+                app["route_health_url"], app["expected_health_text"], app["readiness_timeout_seconds"],
+                _stateful_web_readiness_headers(app),
+            )
     except Exception:
         _atomic_write(route_path, previous)
         run_command(["nginx", "-t"], timeout=20, check=False)
@@ -2161,45 +2169,87 @@ def _deploy(request: dict[str, Any], app: dict[str, Any]) -> dict[str, Any]:
         raise exc
 
 
-def _service_network(app: dict[str, Any]) -> None:
-    runtime = app["runtime"]
-    network = runtime["network"]
-    stateful_web = app.get("deployment_profile") == "stateful-web"
-    inspect_format = '{{json .}}' if stateful_web else '{{json .Labels}}'
-    inspected = run_command(
-        ["docker", "network", "inspect", "--format", inspect_format, network],
-        timeout=15,
-        check=False,
-    )
+def _ensure_stateful_web_bridge(
+    app: dict[str, Any],
+    *,
+    name: str,
+    subnet: str,
+    gateway: str,
+    internal: bool,
+    no_masquerade: bool = False,
+) -> None:
+    inspected = run_command(["docker", "network", "inspect", "--format", "{{json .}}", name], timeout=15, check=False)
     if inspected.returncode == 0:
         try:
             details = json.loads(inspected.stdout.strip())
         except json.JSONDecodeError as exc:
+            raise DeploymentError("The RomanDrive network identity could not be verified.") from exc
+    elif "no such network" in (inspected.stderr + inspected.stdout).lower():
+        create = ["docker", "network", "create", "--driver", "bridge"]
+        if internal:
+            create.append("--internal")
+        if no_masquerade:
+            create.extend(["--opt", "com.docker.network.bridge.enable_ip_masquerade=false"])
+        create.extend([
+            "--subnet", subnet, "--gateway", gateway,
+            "--label", f"roman.platform.app={app['app_id']}",
+            "--label", "roman.platform.managed-by=roman-infrastructure",
+            name,
+        ])
+        run_command(create, timeout=30)
+        verified = run_command(["docker", "network", "inspect", "--format", "{{json .}}", name], timeout=15, check=False)
+        try:
+            details = json.loads(verified.stdout.strip()) if verified.returncode == 0 else None
+        except json.JSONDecodeError:
+            details = None
+    else:
+        raise DeploymentError("The RomanDrive network could not be inspected safely.")
+    ipam_record = details.get("IPAM") if isinstance(details, dict) else None
+    ipam = ipam_record.get("Config", []) if isinstance(ipam_record, dict) else []
+    subnets = [item.get("Subnet") for item in ipam if isinstance(item, dict)] if isinstance(ipam, list) else []
+    gateways = [item.get("Gateway") for item in ipam if isinstance(item, dict)] if isinstance(ipam, list) else []
+    labels = details.get("Labels") if isinstance(details, dict) else None
+    options = details.get("Options") if isinstance(details, dict) and isinstance(details.get("Options"), dict) else {}
+    if (
+        not isinstance(details, dict)
+        or details.get("Driver") != "bridge"
+        or details.get("Scope") != "local"
+        or not isinstance(labels, dict)
+        or labels.get("roman.platform.app") != app["app_id"]
+        or labels.get("roman.platform.managed-by") != "roman-infrastructure"
+        or details.get("Internal") is not internal
+        or subnets != [subnet]
+        or gateways != [gateway]
+        or (no_masquerade and options.get("com.docker.network.bridge.enable_ip_masquerade") != "false")
+    ):
+        raise DeploymentError("The RomanDrive bridge does not match its exact registered identity and subnet.")
+
+
+def _service_network(app: dict[str, Any]) -> None:
+    runtime = app["runtime"]
+    if app.get("deployment_profile") == "stateful-web":
+        _ensure_stateful_web_bridge(
+            app, name=runtime["network"], subnet=runtime["network_subnet"], gateway="172.30.76.1", internal=True,
+        )
+        _ensure_stateful_web_bridge(
+            app, name=runtime["database_network"], subnet=runtime["database_network_subnet"], gateway="172.30.78.1", internal=True,
+        )
+        return
+    network = runtime["network"]
+    inspected = run_command(
+        ["docker", "network", "inspect", "--format", "{{json .Labels}}", network], timeout=15, check=False,
+    )
+    if inspected.returncode == 0:
+        try:
+            labels = json.loads(inspected.stdout.strip())
+        except json.JSONDecodeError as exc:
             raise DeploymentError("The application network identity could not be verified.") from exc
-        if stateful_web:
-            ipam_record = details.get("IPAM") if isinstance(details, dict) else None
-            ipam = ipam_record.get("Config", []) if isinstance(ipam_record, dict) else []
-            subnets = [item.get("Subnet") for item in ipam if isinstance(item, dict)] if isinstance(ipam, list) else []
-            gateways = [item.get("Gateway") for item in ipam if isinstance(item, dict)] if isinstance(ipam, list) else []
-            labels = details.get("Labels") if isinstance(details, dict) else None
-            if (
-                not isinstance(details, dict)
-                or details.get("Driver") != "bridge"
-                or not isinstance(labels, dict)
-                or labels.get("roman.platform.app") != app["app_id"]
-                or (stateful_web and details.get("Internal") is not True)
-                or subnets != [app.get("network_subnet")]
-                or (stateful_web and gateways != ["172.30.76.1"])
-            ):
-                raise DeploymentError("The RomanDrive private bridge does not match its exact registered identity and subnet.")
-        elif not isinstance(details, dict) or details.get("roman.platform.app") != app["app_id"]:
+        if not isinstance(labels, dict) or labels.get("roman.platform.app") != app["app_id"]:
             raise DeploymentError("The configured application network is not owned by this application.")
         return
     if "no such network" not in (inspected.stderr + inspected.stdout).lower():
         raise DeploymentError("The configured application network could not be inspected.")
     create = ["docker", "network", "create", "--driver", "bridge"]
-    if stateful_web:
-        create.extend(["--internal", "--subnet", app["network_subnet"], "--gateway", "172.30.76.1"])
     create.extend([
         "--label", f"roman.platform.app={app['app_id']}",
         "--label", "roman.platform.managed-by=roman-infrastructure",
@@ -2211,6 +2261,24 @@ def _service_network(app: dict[str, Any]) -> None:
 def _service_container_name(app: dict[str, Any], commit_sha: str) -> str:
     return f"roman-platform-{app['app_id']}-{commit_sha[:12]}"
 
+
+def _stateful_web_attach_database_network(app: dict[str, Any], container_name: str) -> None:
+    if app.get("app_id") != "romandrive" or not re.fullmatch(r"roman-platform-romandrive-[0-9a-f]{12}", container_name):
+        raise DeploymentError("The RomanDrive application network identity is invalid.")
+    runtime = app["runtime"]
+    run_command(
+        ["docker", "network", "connect", "--ip", runtime["app_database_ip"], runtime["database_network"], container_name],
+        timeout=30,
+    )
+
+
+def _stateful_web_readiness_headers(app: dict[str, Any]) -> dict[str, str]:
+    app_env, _ = _stateful_web_database_env(app)
+    values = _env_file_values(app_env)
+    domain = values.get("ROMANDRIVE_TRUSTED_DOMAIN")
+    if not isinstance(domain, str) or ROMANDRIVE_TRUSTED_DOMAIN_RE.fullmatch(domain) is None:
+        raise DeploymentError("RomanDrive private readiness host is not valid.")
+    return {"Host": domain, "X-Forwarded-Proto": "https", "X-Forwarded-For": "127.0.0.1"}
 
 def _service_runtime_env_file(app: dict[str, Any]) -> Path | None:
     runtime = app["runtime"]
@@ -2236,8 +2304,8 @@ def _service_container_args(
     stateful_web = app.get("deployment_profile") == "stateful-web"
     resources = runtime["container_resources"] if stateful_web else app["resources"]
     memory = f"{resources['memory_mb']}m"
-    args = ["docker", "run"]
-    args.extend(["--rm"] if scheduled else ["--detach"])
+    args = ["docker", "create" if stateful_web else "run"]
+    args.extend(["--rm"] if scheduled else ([] if stateful_web else ["--detach"]))
     args.extend([
         "--name", container_name,
         "--read-only",
@@ -2256,6 +2324,8 @@ def _service_container_args(
         "--label", f"roman.platform.profile={app['deployment_profile']}",
         "--label", f"io.roman.deployment.caller-revision={request['commit_sha']}",
     ])
+    if stateful_web:
+        args.extend(["--ip", runtime["app_ip"]])
     if not scheduled:
         args.extend(["--restart", "unless-stopped"])
     if stateful_web:
@@ -2321,8 +2391,9 @@ def _service_container_args(
         os.chown(data_root, 0, runtime["gid"])
         data_root.chmod(0o770)
         args.extend(["--mount", f"type=bind,src={data_root},dst={runtime.get('storage_container_path', '/data')}"])
-    for item in runtime.get("ports", []):
-        args.extend(["--publish", f"{item['bind_address']}:{item['host_port']}:{item['container_port']}/{item['protocol']}"])
+    if not stateful_web:
+        for item in runtime.get("ports", []):
+            args.extend(["--publish", f"{item['bind_address']}:{item['host_port']}:{item['container_port']}/{item['protocol']}"])
     env_file = _service_runtime_env_file(app)
     if stateful_web and env_file is None:
         raise DeploymentError("RomanDrive's database and app environment reference is missing.")
@@ -2364,12 +2435,64 @@ def _service_container_available(app: dict[str, Any], release: dict[str, Any]) -
         or not re.fullmatch(re.escape(app["image_namespace"]) + r"@sha256:[0-9a-f]{64}", image)
     ):
         return False
-    result = run_command(
-        ["docker", "inspect", "--format", '{{.Name}}|{{index .Config.Labels "roman.platform.app"}}|{{.Config.Image}}|{{index .Config.Labels "io.roman.deployment.caller-revision"}}', name],
-        timeout=15,
-        check=False,
+    result = run_command(["docker", "inspect", "--format", "{{json .}}", name], timeout=15, check=False)
+    if result.returncode != 0:
+        return False
+    try:
+        details = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(details, dict):
+        return False
+    config = details.get("Config") if isinstance(details.get("Config"), dict) else {}
+    labels = config.get("Labels") if isinstance(config.get("Labels"), dict) else {}
+    if (
+        details.get("Name") != f"/{name}"
+        or labels.get("roman.platform.app") != app["app_id"]
+        or config.get("Image") != image
+        or labels.get("io.roman.deployment.caller-revision") != commit_sha
+    ):
+        return False
+    if app.get("deployment_profile") != "stateful-web":
+        return True
+    runtime = app["runtime"]
+    host = details.get("HostConfig") if isinstance(details.get("HostConfig"), dict) else {}
+    restart = host.get("RestartPolicy") if isinstance(host.get("RestartPolicy"), dict) else {}
+    network_settings = details.get("NetworkSettings")
+    networks = network_settings.get("Networks") if isinstance(network_settings, dict) else None
+    mounts = details.get("Mounts") if isinstance(details.get("Mounts"), list) else []
+    expected_mounts = {
+        (runtime["storage_root"], runtime["storage_container_path"], True),
+        (runtime["html_root"], runtime["html_container_path"], True),
+        (runtime["config_root"], runtime["config_container_path"], True),
+        ("/run/roman-platform/romandrive-quota", "/run/romandrive-quota", False),
+        (runtime["app_db_password_file"], "/run/secrets/romandrive_app_db_password", False),
+        (runtime["nextcloud_admin_user_file"], "/run/secrets/romandrive_admin_user", False),
+        (runtime["nextcloud_admin_password_file"], "/run/secrets/romandrive_admin_password", False),
+    }
+    actual_mounts = {
+        (item.get("Source"), item.get("Destination"), item.get("RW"))
+        for item in mounts if isinstance(item, dict)
+    }
+    return (
+        config.get("User") == f"{runtime['uid']}:{runtime['gid']}"
+        and host.get("ReadonlyRootfs") is True
+        and host.get("NetworkMode") == runtime["network"]
+        and restart.get("Name") == "unless-stopped"
+        and host.get("Memory") == runtime["container_resources"]["memory_mb"] * 1024**2
+        and host.get("NanoCpus") == int(runtime["container_resources"]["cpu_cores"] * 1_000_000_000)
+        and host.get("PidsLimit") == runtime["container_resources"]["pids_limit"]
+        and "ALL" in host.get("CapDrop", [])
+        and "no-new-privileges:true" in host.get("SecurityOpt", [])
+        and host.get("PortBindings") in (None, {})
+        and actual_mounts == expected_mounts
+        and isinstance(networks, dict)
+        and set(networks) == {runtime["network"], runtime["database_network"]}
+        and isinstance(networks.get(runtime["network"]), dict)
+        and networks[runtime["network"]].get("IPAddress") == runtime["app_ip"]
+        and isinstance(networks.get(runtime["database_network"]), dict)
+        and networks[runtime["database_network"]].get("IPAddress") == runtime["app_database_ip"]
     )
-    return result.returncode == 0 and result.stdout.strip() == f"/{name}|{app['app_id']}|{image}|{commit_sha}"
 
 
 def _service_data_root(app: dict[str, Any]) -> Path:
@@ -2623,6 +2746,11 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
             container = active.get("container")
             if _service_container_available(app, active):
                 _wait_service_container(container, int(runtime.get("readiness_timeout_seconds", 180)))
+                if profile == "stateful-web":
+                    _wait_http(
+                        app["route_health_url"], app["expected_health_text"], int(runtime["readiness_timeout_seconds"]),
+                        _stateful_web_readiness_headers(app),
+                    )
                 return {"outcome": "success", "app_id": app["app_id"], "commit_sha": request["commit_sha"], "image": image, "container": container, "already_active": True}
         rolling = profile == "worker" and app["strategy"] == "rolling"
         old_stopped = False
@@ -2658,19 +2786,25 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
                 deployment_snapshot = _stateful_web_backup_snapshot(active["commit_sha"])
             candidate_started = True
             run_command(_service_container_args(app, request, image, candidate), timeout=60)
+            if profile == "stateful-web":
+                _stateful_web_attach_database_network(app, candidate)
+                candidate_release = {"commit_sha": request["commit_sha"], "image": image, "container": candidate}
+                if not _service_container_available(app, candidate_release):
+                    raise DeploymentError("The RomanDrive candidate did not match its fixed network, mount, and resource policy before start.")
+                run_command(["docker", "start", candidate], timeout=30)
             _wait_service_container(candidate, int(runtime.get("readiness_timeout_seconds", 180)))
             verify_release_origin(request, app)
             if profile == "stateful-web":
                 _stateful_web_set_maintenance(candidate, False)
                 stateful_web_maintenance_set = False
                 _wait_http(
-                    f"http://127.0.0.1:{runtime['ports'][0]['host_port']}{app['health_path']}",
+                    f"http://{runtime['app_ip']}:{runtime['app_http_port']}{app['health_path']}",
                     app["expected_health_text"],
                     int(runtime.get("readiness_timeout_seconds", 180)),
+                    _stateful_web_readiness_headers(app),
                 )
                 _stateful_web_install_cron(app, image)
-                port = runtime["ports"][0]["host_port"]
-                _set_stateful_web_route(app, _route_content(app, port))
+                _set_stateful_web_route(app, _route_content(app, runtime["app_http_port"]))
             if active and rolling:
                 run_command(["docker", "stop", "--time", "30", active["container"]], timeout=45)
                 old_stopped = True

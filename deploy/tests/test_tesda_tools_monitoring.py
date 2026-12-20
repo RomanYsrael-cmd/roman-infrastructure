@@ -64,3 +64,31 @@ tesda_tools_job_failures_recent 0
         )
         self.assertNotIn("romanlms-production-component-down", names)
         self.assertNotIn("romanlms-phase6-component-down", names)
+
+    def test_romandrive_alerts_cover_quota_space_headroom_and_private_health(self):
+        rules = desired_rules("roman-platform-alerts", include_romandrive=True)
+        romandrive = {item["metadata"]["name"]: item for item in rules if item["spec"]["labels"].get("component") == "romandrive"}
+        self.assertTrue({
+            "romandrive-collector-missing",
+            "romandrive-application-down",
+            "romandrive-quota-broker-down",
+            "romandrive-quota-inactive",
+            "romandrive-write-admission-blocked",
+            "romandrive-hdd-space-150gb",
+            "romandrive-hdd-space-120gb",
+            "romandrive-hdd-headroom-critical",
+            "romandrive-quota-usage-80-percent",
+            "romandrive-quota-usage-90-percent",
+            "romandrive-quota-usage-95-percent",
+        }.issubset(romandrive))
+        self.assertEqual(romandrive["romandrive-hdd-headroom-critical"]["spec"]["for"], "0s")
+        self.assertEqual(romandrive["romandrive-collector-missing"]["spec"]["noDataState"], "Alerting")
+        self.assertNotIn("romandrive-quota-broker-down", {item["metadata"]["name"] for item in desired_rules("roman-platform-alerts")})
+
+    def test_romandrive_dashboard_is_private_and_contains_only_summary_metrics(self):
+        dashboard = alert_provisioner.desired_romandrive_dashboard()
+        self.assertEqual(dashboard["uid"], alert_provisioner.ROMANDRIVE_DASHBOARD_UID)
+        expressions = [target["expr"] for panel in dashboard["panels"] for target in panel["targets"]]
+        self.assertIn("romandrive_project_usage_bytes", "\n".join(expressions))
+        self.assertIn('mountpoint="/srv/data"', "\n".join(expressions))
+        self.assertFalse(any("filename" in expression or "device_id" in expression for expression in expressions))

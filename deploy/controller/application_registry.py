@@ -588,17 +588,23 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
         html_root = runtime.get("html_root") if isinstance(runtime, dict) else None
         html_container_path = runtime.get("html_container_path") if isinstance(runtime, dict) else None
         config_root = runtime.get("config_root") if isinstance(runtime, dict) else None
-        ports = runtime.get("ports") if isinstance(runtime, dict) else None
+        app_http_port = runtime.get("app_http_port") if isinstance(runtime, dict) else None
         nginx_site = app.get("nginx_site")
         if (
             app_id != "romandrive"
             or not isinstance(runtime, dict)
             or runtime.get("health") != "docker-healthcheck"
             or runtime.get("network") != "roman-platform-romandrive"
+            or runtime.get("database_network") != "roman-platform-romandrive-database"
             or app.get("container_network") != "roman-platform-romandrive"
             or app.get("container_network_mode", "bridge") != "bridge"
             or app.get("network_subnet") != "172.30.76.0/24"
             or runtime.get("network_subnet") != "172.30.76.0/24"
+            or runtime.get("database_network_subnet") != "172.30.78.0/24"
+            or runtime.get("app_ip") != "172.30.76.3"
+            or runtime.get("app_database_ip") != "172.30.78.3"
+            or app_http_port != 8080
+            or isinstance(app_http_port, bool)
             or runtime.get("backup_adapter") != "external-encrypted-restic"
             or mount != "/srv/data/romandrive"
             or runtime.get("storage_container_path") != "/var/lib/romandrive"
@@ -612,15 +618,8 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or runtime.get("quota_broker_socket") != "/run/roman-platform/romandrive-quota/broker.sock"
             or runtime.get("quota_broker_container_path") != "/run/romandrive-quota/broker.sock"
             or runtime.get("quota_broker_gid") != 42042
-            or app.get("required_mounts") != ["/srv/apps", "/srv/data"]
+            or app.get("required_mounts") != ["/srv/apps", "/srv/databases", "/srv/data"]
             or app.get("container_publish") is not False
-            or not isinstance(ports, list)
-            or len(ports) != 1
-            or not isinstance(ports[0], dict)
-            or set(ports[0]) != {"host_port", "container_port", "protocol", "bind_address"}
-            or ports[0].get("protocol") != "tcp"
-            or ports[0].get("bind_address") != "127.0.0.1"
-            or ports[0].get("host_port") != 18110
             or not isinstance(runtime.get("uid"), int)
             or isinstance(runtime.get("uid"), bool)
             or runtime["uid"] != 33
@@ -643,10 +642,7 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or not 10 <= app["readiness_timeout_seconds"] <= 900
         ):
             raise RegistryError("stateful-web requires RomanDrive's fixed, isolated storage, broker, route, and backup policy")
-        _port(ports[0].get("host_port"), "stateful-web loopback host port")
-        _port(ports[0].get("container_port"), "stateful-web container port")
-        if ports[0]["container_port"] != 8080:
-            raise RegistryError("stateful-web must use the registered unprivileged HTTP listener")
+        _port(app_http_port, "stateful-web private container HTTP port")
         try:
             network = ipaddress.ip_network(app.get("network_subnet"), strict=True)
         except (ValueError, TypeError) as exc:
@@ -667,7 +663,10 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or database.get("backup_adapter") != "external-encrypted-restic"
             or database.get("image") != "docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
             or database.get("container_name") != "roman-platform-romandrive-postgres"
-            or database.get("storage_root") != "/srv/apps/romandrive/postgresql"
+            or database.get("network") != runtime.get("database_network")
+            or database.get("network_subnet") != "172.30.78.0/24"
+            or database.get("network_ip") != "172.30.78.4"
+            or database.get("storage_root") != "/srv/databases/romandrive/postgresql"
             or database.get("storage_container_path") != "/var/lib/postgresql"
             or database.get("env_file") != "/etc/roman-platform/romandrive/postgres.env"
             or database.get("admin_password_file") != "/etc/roman-platform/romandrive/postgres-admin-password"
@@ -701,6 +700,13 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             }.issubset(set(app.get("secret_refs", [])))
         ):
             raise RegistryError("stateful-web database migrations and backups require the Nextcloud-specific lifecycle")
+        for subnet_value in (runtime["network_subnet"], runtime["database_network_subnet"]):
+            try:
+                subnet_candidate = ipaddress.ip_network(subnet_value, strict=True)
+            except ValueError as exc:
+                raise RegistryError("stateful-web networks require exact private /24 subnets") from exc
+            if not isinstance(subnet_candidate, ipaddress.IPv4Network) or not subnet_candidate.is_private or subnet_candidate.prefixlen != 24:
+                raise RegistryError("stateful-web networks require exact private /24 subnets")
         component_resources = [runtime["container_resources"], runtime["cron_resources"], database["resources"]]
         aggregate_memory = sum(value["memory_mb"] for value in component_resources) + 48 + 24
         aggregate_cpu = sum(value["cpu_cores"] for value in component_resources) + 0.05 + 0.02
@@ -861,16 +867,23 @@ def validate_registry(value: Any) -> dict[str, Any]:
     for app_id, app in apps.items():
         validate_application(app_id, app)
         if app.get("container_network_mode", "bridge") == "bridge" and isinstance(app.get("network_subnet"), str):
-            subnet = ipaddress.ip_network(app["network_subnet"], strict=True)
-            for existing_subnet, owner in subnets:
-                if subnet.overlaps(existing_subnet):
-                    raise RegistryError(f"Docker subnet {subnet} overlaps {owner}'s {existing_subnet}")
-            subnets.append((subnet, app_id))
-        network_name = app.get("container_network")
-        if isinstance(network_name, str) and network_name != "host":
-            if network_name in networks and networks[network_name] != app_id:
-                raise RegistryError(f"Docker network {network_name} is shared by {networks[network_name]} and {app_id}")
-            networks[network_name] = app_id
+            runtime = app.get("runtime", {})
+            subnet_values = [app["network_subnet"]]
+            network_names = [app.get("container_network")]
+            if app.get("deployment_profile") == STATEFUL_WEB_PROFILE and isinstance(runtime, dict):
+                subnet_values.append(runtime["database_network_subnet"])
+                network_names.append(runtime["database_network"])
+            for subnet_value in subnet_values:
+                subnet = ipaddress.ip_network(subnet_value, strict=True)
+                for existing_subnet, owner in subnets:
+                    if subnet.overlaps(existing_subnet):
+                        raise RegistryError(f"Docker subnet {subnet} overlaps {owner}'s {existing_subnet}")
+                subnets.append((subnet, app_id))
+            for network_name in network_names:
+                if isinstance(network_name, str) and network_name != "host":
+                    if network_name in networks and networks[network_name] != app_id:
+                        raise RegistryError(f"Docker network {network_name} is shared by {networks[network_name]} and {app_id}")
+                    networks[network_name] = app_id
         declared_ports: list[tuple[int, str]] = []
         for key in ("slot_ports",):
             mapping = app.get(key)

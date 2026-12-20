@@ -565,12 +565,18 @@
       "readiness_timeout_seconds": 240,
       "required_mounts": [
         "/srv/apps",
+        "/srv/databases",
         "/srv/data"
       ],
       "runtime": {
         "health": "docker-healthcheck",
         "network": "roman-platform-romandrive",
+        "database_network": "roman-platform-romandrive-database",
         "network_subnet": "172.30.76.0/24",
+        "database_network_subnet": "172.30.78.0/24",
+        "app_ip": "172.30.76.3",
+        "app_database_ip": "172.30.78.3",
+        "app_http_port": 8080,
         "storage_root": "/srv/data/romandrive",
         "storage_container_path": "/var/lib/romandrive",
         "html_root": "/srv/apps/romandrive/html",
@@ -599,14 +605,6 @@
         "backup_adapter": "external-encrypted-restic",
         "uid": 33,
         "gid": 33,
-        "ports": [
-          {
-            "host_port": 18110,
-            "container_port": 8080,
-            "protocol": "tcp",
-            "bind_address": "127.0.0.1"
-          }
-        ],
         "readiness_timeout_seconds": 240,
         "env_file": "/etc/roman-platform/romandrive/runtime.env"
       },
@@ -616,7 +614,10 @@
         "backup_adapter": "external-encrypted-restic",
         "image": "docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5",
         "container_name": "roman-platform-romandrive-postgres",
-        "storage_root": "/srv/apps/romandrive/postgresql",
+        "network": "roman-platform-romandrive-database",
+        "network_subnet": "172.30.78.0/24",
+        "network_ip": "172.30.78.4",
+        "storage_root": "/srv/databases/romandrive/postgresql",
         "storage_container_path": "/var/lib/postgresql",
         "env_file": "/etc/roman-platform/romandrive/postgres.env",
         "admin_password_file": "/etc/roman-platform/romandrive/postgres-admin-password",
