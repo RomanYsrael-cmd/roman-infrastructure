@@ -34,6 +34,9 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["container_network"], "roman-platform-romandrive")
         self.assertEqual(app["runtime"]["storage_root"], "/srv/data/romandrive")
         self.assertEqual(app["runtime"]["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
+        self.assertEqual(app["runtime"]["storage_device_path"], "/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185")
+        self.assertEqual(app["runtime"]["storage_read_bps"], 20000000)
+        self.assertEqual(app["runtime"]["storage_write_bps"], 10000000)
         self.assertEqual(app["runtime"]["project_id"], 42042)
         self.assertEqual(app["runtime"]["app_http_port"], 8080)
         self.assertEqual(app["runtime"]["app_ip"], "172.30.76.3")
@@ -44,6 +47,8 @@ class ApplicationRegistryTests(unittest.TestCase):
             ("alternate Nextcloud code root", lambda item: item["runtime"].update(html_root="/srv/apps/other/html")),
             ("alternate Nextcloud code mount", lambda item: item["runtime"].update(html_container_path="/var/www/other")),
             ("wrong filesystem", lambda item: item["runtime"].update(filesystem_uuid="00000000-0000-0000-0000-000000000000")),
+            ("unstable storage device", lambda item: item["runtime"].update(storage_device_path="/dev/sdd1")),
+            ("unbounded storage rate", lambda item: item["runtime"].update(storage_write_bps=100000001)),
             ("wrong project", lambda item: item["runtime"].update(project_id=42043)),
             ("arbitrary broker socket", lambda item: item["runtime"].update(quota_broker_socket="/run/docker.sock")),
             ("wrong app listener", lambda item: item["runtime"].update(app_http_port=18100)),

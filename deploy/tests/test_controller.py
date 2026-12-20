@@ -479,6 +479,10 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("288m", args)
         self.assertIn("--cpus", args)
         self.assertIn("0.28", args)
+        self.assertIn("--device-read-bps", args)
+        self.assertIn("/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:20000000", args)
+        self.assertIn("--device-write-bps", args)
+        self.assertIn("/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:10000000", args)
         self.assertIn("172.30.76.3", args)
         self.assertEqual(args[:2], ["docker", "create"])
         self.assertNotIn("--detach", args)
@@ -626,6 +630,10 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("type=bind,src=/etc/roman-platform/romandrive/postgres-admin-password,dst=/run/secrets/romandrive_postgres_admin_password,readonly", args)
         self.assertIn("type=bind,src=/etc/roman-platform/romandrive/postgres-app-password,dst=/run/secrets/romandrive_app_db_password,readonly", args)
         self.assertIn("type=bind,src=/etc/roman-platform/romandrive/postgres-backup-password,dst=/run/secrets/romandrive_backup_db_password,readonly", args)
+        self.assertEqual(args[-9:], [
+            app["database"]["image"], "-c", "shared_buffers=32MB", "-c", "max_connections=20",
+            "-c", "work_mem=2MB", "-c", "maintenance_work_mem=16MB",
+        ])
 
     def test_romandrive_database_container_refuses_nonempty_unidentified_storage(self):
         app = self.app("romandrive")
@@ -640,20 +648,23 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
 
     def test_romandrive_route_allows_large_streamed_private_transfers(self):
         route = deploy._route_content(self.app("romandrive"), 8080)
-        self.assertIn("client_max_body_size 0;", route)
+        self.assertIn("client_max_body_size 12g;", route)
         self.assertIn("client_body_timeout 3600s;", route)
         self.assertIn("proxy_request_buffering off;", route)
         self.assertIn("proxy_read_timeout 3600s;", route)
         self.assertIn("proxy_set_header X-Forwarded-Proto https;", route)
-        self.assertIn("proxy_set_header X-Forwarded-Proto https;", route)
-        self.assertNotIn("client_max_body_size 0;", deploy._route_content(self.app("sample-worker"), 18100))
+        self.assertNotIn("client_max_body_size 12g;", deploy._route_content(self.app("sample-worker"), 18100))
 
     def test_romandrive_site_is_loopback_only_and_includes_the_managed_route(self):
         app = self.app("romandrive")
         site = deploy._stateful_web_site_content(app)
         self.assertIn("listen 127.0.0.1:18111;", site)
         self.assertIn(f"include {deploy.ROMANDRIVE_ROUTE_FILE};", site)
-        self.assertIn("client_max_body_size 0;", site)
+        self.assertIn("client_max_body_size 12g;", site)
+        self.assertIn("limit_req zone=romandrive_request_rate burst=60 nodelay;", site)
+        self.assertIn("limit_conn romandrive_upload_connections 1;", site)
+        self.assertIn("limit_conn romandrive_total_connections 4;", site)
+        self.assertIn("limit_rate 4m;", site)
         self.assertNotIn("listen 0.0.0.0", site)
 
     def test_romandrive_first_route_install_is_root_scoped_and_starts_at_503(self):
@@ -729,6 +740,10 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             "runtime": {
                 "network": "roman-platform-romandrive",
                 "database_network": "roman-platform-romandrive-database",
+                "filesystem_uuid": "dd635258-6475-4588-b5c5-5de99eeed185",
+                "storage_device_path": "/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185",
+                "cron_storage_read_bps": 10000000,
+                "cron_storage_write_bps": 5000000,
                 "uid": 33,
                 "gid": 33,
                 "secret_gid": 42043,
@@ -736,12 +751,15 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             },
         }
         image = "ghcr.io/romanysrael-cmd/roman-drive@sha256:" + "a" * 64
-        with mock.patch.object(deploy, "_service_runtime_env_file", return_value=Path("/etc/roman-platform/romandrive/runtime.env")), \
+        with mock.patch.object(deploy, "require_stateful_web_storage"), \
+             mock.patch.object(deploy, "_service_runtime_env_file", return_value=Path("/etc/roman-platform/romandrive/runtime.env")), \
              mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/x"), Path("/y"))):
             service, timer = deploy._stateful_web_cron_unit_content(app, image)
         self.assertIn("docker run --rm --name roman-platform-romandrive-cron", service)
         self.assertIn("--memory 72m --cpus 0.05", service)
         self.assertIn("--pids-limit 16", service)
+        self.assertIn("--device-read-bps /dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:10000000", service)
+        self.assertIn("--device-write-bps /dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:5000000", service)
         self.assertIn("--network roman-platform-romandrive-database --user 33:33", service)
         self.assertIn("--entrypoint php", service)
         self.assertIn("dst=/var/www/html,readonly", service)
@@ -880,6 +898,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             app["runtime"]["storage_root"] = str(root)
             findmnt = subprocess.CompletedProcess([], 0, json.dumps({"filesystems": [{
                 "target": str(mount),
+                "source": "/dev/sdd1",
                 "uuid": app["runtime"]["filesystem_uuid"],
                 "fstype": "ext4",
                 "options": "rw,relatime,prjquota",
@@ -890,6 +909,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             with mock.patch.object(deploy, "ROMANDRIVE_PROJECT_ROOT", root), \
                  mock.patch.object(deploy, "ROMANDRIVE_DATA_MOUNT", mount), \
                  mock.patch.object(deploy, "require_storage_mounts"), \
+                 mock.patch.object(deploy, "_romandrive_mounted_storage_device", return_value=app["runtime"]["storage_device_path"]), \
                  mock.patch.object(deploy, "run_command", side_effect=command) as run, \
                  mock.patch.object(deploy, "_romandrive_broker_status", return_value=quota_status):
                 self.assertEqual(deploy.require_stateful_web_storage(app), quota_status)
@@ -907,6 +927,32 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                 with self.assertRaisesRegex(deploy.DeploymentError, "registered ext4 project-quota filesystem"):
                     deploy.require_stateful_web_storage(app)
             broker.assert_not_called()
+
+    def test_romandrive_io_limits_use_the_registered_uuid_block_device(self):
+        runtime = self.app("romandrive")["runtime"]
+        expected_path = "/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185"
+        device_status = SimpleNamespace(st_mode=stat.S_IFBLK)
+        with mock.patch.object(Path, "resolve", side_effect=[Path("/dev/sdd1"), Path("/dev/sdd1")]), \
+             mock.patch.object(Path, "stat", return_value=device_status):
+            self.assertEqual(deploy._romandrive_mounted_storage_device(runtime, "/dev/sdd1"), expected_path)
+        with mock.patch.object(Path, "resolve", side_effect=[Path("/dev/sdd1"), Path("/dev/sde1")]):
+            with self.assertRaisesRegex(deploy.DeploymentError, "does not match the mounted HDD"):
+                deploy._romandrive_mounted_storage_device(runtime, "/dev/sde1")
+        with mock.patch.object(Path, "resolve", side_effect=[Path("/dev/sdd1"), Path("/dev/sdd1")]), \
+             mock.patch.object(Path, "stat", return_value=SimpleNamespace(st_mode=stat.S_IFREG)):
+            with self.assertRaisesRegex(deploy.DeploymentError, "does not match the mounted HDD"):
+                deploy._romandrive_mounted_storage_device(runtime, "/dev/sdd1")
+        self.assertEqual(
+            deploy._romandrive_storage_io_args(runtime),
+            ["--device-read-bps", f"{expected_path}:20000000", "--device-write-bps", f"{expected_path}:10000000"],
+        )
+        self.assertEqual(
+            deploy._romandrive_storage_io_args(runtime, cron=True),
+            ["--device-read-bps", f"{expected_path}:10000000", "--device-write-bps", f"{expected_path}:5000000"],
+        )
+        unsafe = {**runtime, "storage_device_path": "/dev/sdd1"}
+        with self.assertRaisesRegex(deploy.DeploymentError, "fixed UUID path"):
+            deploy._romandrive_storage_io_args(unsafe)
 
     def test_romandrive_network_must_match_the_registered_private_subnet(self):
         app = self.app("romandrive")

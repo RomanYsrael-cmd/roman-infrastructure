@@ -613,6 +613,11 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or config_root != "/srv/apps/romandrive/config"
             or runtime.get("config_container_path") != "/var/www/html/config"
             or runtime.get("filesystem_uuid") != "dd635258-6475-4588-b5c5-5de99eeed185"
+            or runtime.get("storage_device_path") != "/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185"
+            or runtime.get("storage_read_bps") != 20000000
+            or runtime.get("storage_write_bps") != 10000000
+            or runtime.get("cron_storage_read_bps") != 10000000
+            or runtime.get("cron_storage_write_bps") != 5000000
             or isinstance(runtime.get("project_id"), bool)
             or runtime.get("project_id") != 42042
             or runtime.get("quota_broker_socket") != "/run/roman-platform/romandrive-quota/broker.sock"

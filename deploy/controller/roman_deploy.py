@@ -1172,6 +1172,45 @@ def _valid_romandrive_broker_status(response: Any, runtime: dict[str, Any]) -> b
     return True
 
 
+def _romandrive_mounted_storage_device(runtime: dict[str, Any], mount_source: Any) -> str:
+    expected_path = f"/dev/disk/by-uuid/{runtime.get('filesystem_uuid')}"
+    device_path = runtime.get("storage_device_path")
+    if device_path != expected_path or not isinstance(mount_source, str) or not mount_source:
+        raise DeploymentError("The RomanDrive I/O limit device is not bound to its registered filesystem UUID.")
+    try:
+        resolved_device = Path(device_path).resolve(strict=True)
+        resolved_mount = Path(mount_source).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise DeploymentError("The RomanDrive filesystem device could not be resolved safely.") from exc
+    if resolved_device != resolved_mount:
+        raise DeploymentError("The RomanDrive I/O limit device does not match the mounted HDD block device.")
+    try:
+        device_info = resolved_device.stat()
+    except OSError as exc:
+        raise DeploymentError("The RomanDrive filesystem device could not be inspected safely.") from exc
+    if not stat.S_ISBLK(device_info.st_mode):
+        raise DeploymentError("The RomanDrive I/O limit device does not match the mounted HDD block device.")
+    return device_path
+
+
+def _romandrive_storage_io_args(runtime: dict[str, Any], *, cron: bool = False) -> list[str]:
+    device_path = runtime.get("storage_device_path")
+    if device_path != f"/dev/disk/by-uuid/{runtime.get('filesystem_uuid')}":
+        raise DeploymentError("The RomanDrive storage I/O device is not the fixed UUID path.")
+    prefix = "cron_storage_" if cron else "storage_"
+    read_bps = runtime.get(prefix + "read_bps")
+    write_bps = runtime.get(prefix + "write_bps")
+    if any(
+        isinstance(value, bool) or not isinstance(value, int) or not 1_000_000 <= value <= 100_000_000
+        for value in (read_bps, write_bps)
+    ):
+        raise DeploymentError("The RomanDrive storage I/O limits are outside the approved bounded range.")
+    return [
+        "--device-read-bps", f"{device_path}:{read_bps}",
+        "--device-write-bps", f"{device_path}:{write_bps}",
+    ]
+
+
 def require_stateful_web_storage(app: dict[str, Any]) -> dict[str, Any]:
     """Verify the fixed RomanDrive ext4 project before any app container is started."""
     require_storage_mounts(app)
@@ -1193,7 +1232,7 @@ def require_stateful_web_storage(app: dict[str, Any]) -> dict[str, Any]:
     except OSError as exc:
         raise DeploymentError("The RomanDrive project directories could not be verified.") from exc
     mounted = run_command(
-        ["findmnt", "--json", "--target", str(root), "--output", "TARGET,UUID,FSTYPE,OPTIONS"],
+        ["findmnt", "--json", "--target", str(root), "--output", "TARGET,SOURCE,UUID,FSTYPE,OPTIONS"],
         timeout=10,
         check=False,
     )
@@ -1211,6 +1250,7 @@ def require_stateful_web_storage(app: dict[str, Any]) -> dict[str, Any]:
         or not ({"prjquota", "pquota"} & options)
     ):
         raise DeploymentError("The RomanDrive path is not on its registered ext4 project-quota filesystem.")
+    _romandrive_mounted_storage_device(runtime, fs.get("source"))
     for directory in (root, root / "data", root / "work"):
         result = run_command(["lsattr", "-p", "-d", "--", str(directory)], timeout=10, check=False)
         match = re.match(r"^\s*([0-9]+)\s+([A-Za-z-]+)\s+", result.stdout) if result.returncode == 0 else None
@@ -1400,6 +1440,10 @@ def _stateful_web_database_container_args(app: dict[str, Any]) -> list[str]:
         "--health-cmd", "pg_isready --username=romandrive_app --dbname=romandrive",
         "--health-interval", "15s", "--health-timeout", "3s", "--health-retries", "5",
         database["image"],
+        "-c", "shared_buffers=32MB",
+        "-c", "max_connections=20",
+        "-c", "work_mem=2MB",
+        "-c", "maintenance_work_mem=16MB",
     ]
 
 
@@ -1498,6 +1542,7 @@ def _stateful_web_cron_unit_content(app: dict[str, Any], image: str) -> tuple[st
     if not isinstance(namespace, str) or not re.fullmatch(re.escape(namespace) + r"@sha256:[0-9a-f]{64}", image):
         raise DeploymentError("The RomanDrive cron image must be an authorized immutable image digest.")
     runtime = app["runtime"]
+    require_stateful_web_storage(app)
     _stateful_web_database_env(app)
     cron_resources = runtime["cron_resources"]
     container_name = "roman-platform-romandrive-cron"
@@ -1511,6 +1556,7 @@ def _stateful_web_cron_unit_content(app: dict[str, Any], image: str) -> tuple[st
         "--pids-limit", str(cron_resources["pids_limit"]),
         "--memory", f"{cron_resources['memory_mb']}m",
         "--cpus", str(cron_resources["cpu_cores"]),
+        *_romandrive_storage_io_args(runtime, cron=True),
         "--network", runtime["database_network"], "--user", f"{runtime['uid']}:{runtime['gid']}",
         "--label", "roman.platform.app=romandrive",
         "--label", "roman.platform.profile=stateful-web",
@@ -1748,7 +1794,7 @@ def _route_content(app: dict[str, Any], port: int) -> str:
             "proxy_set_header X-Real-IP $http_x_forwarded_for;\n"
             "proxy_set_header X-Forwarded-For $http_x_forwarded_for;\n"
             "proxy_set_header X-Forwarded-Proto https;\n"
-            "client_max_body_size 0;\n"
+            "client_max_body_size 12g;\n"
             "client_body_timeout 3600s;\n"
             "proxy_request_buffering off;\n"
             "proxy_connect_timeout 2s;\n"
@@ -1887,11 +1933,26 @@ def _stateful_web_site_content(app: dict[str, Any]) -> str:
     ):
         raise DeploymentError("The RomanDrive Nginx site identity is invalid.")
     return (
+        "map $request_method $romandrive_upload_key {\n"
+        "    default \"\";\n"
+        "    PUT romandrive;\n"
+        "    POST romandrive;\n"
+        "}\n"
+        "limit_req_zone $server_name zone=romandrive_request_rate:1m rate=30r/s;\n"
+        "limit_conn_zone $server_name zone=romandrive_total_connections:1m;\n"
+        "limit_conn_zone $romandrive_upload_key zone=romandrive_upload_connections:1m;\n"
         "server {\n"
         "    listen 127.0.0.1:18111;\n"
         "    server_name _;\n"
-        "    client_max_body_size 0;\n"
+        "    client_max_body_size 12g;\n"
         "    client_body_timeout 3600s;\n"
+        "    limit_req zone=romandrive_request_rate burst=60 nodelay;\n"
+        "    limit_req_status 429;\n"
+        "    limit_conn romandrive_total_connections 4;\n"
+        "    limit_conn romandrive_upload_connections 1;\n"
+        "    limit_conn_status 429;\n"
+        "    limit_rate_after 1m;\n"
+        "    limit_rate 4m;\n"
         "    location / {\n"
         f"        include {ROMANDRIVE_ROUTE_FILE};\n"
         "    }\n"
@@ -2330,6 +2391,7 @@ def _service_container_args(
         args.extend(["--restart", "unless-stopped"])
     if stateful_web:
         require_stateful_web_storage(app)
+        args.extend(_romandrive_storage_io_args(runtime))
         _stateful_web_database_env(app)
         work_root = Path(runtime["storage_root"]) / "work"
         for directory_name in ("php-tmp", "tmp"):
