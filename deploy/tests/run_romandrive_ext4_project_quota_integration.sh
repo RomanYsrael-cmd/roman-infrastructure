@@ -132,6 +132,19 @@ with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]
                     raise
                 quota_was_enforced = True
                 break
+    used_after_attempt, reported_limit = host._project_quota()
+    file_attributes = subprocess.run(
+        ["lsattr", "-p", "-d", "--", str(large_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    print(
+        "Post-write fixture state: "
+        f"quota_enforced={quota_was_enforced} used_bytes={used_after_attempt} "
+        f"hard_limit_bytes={reported_limit} file_size={large_file.stat().st_size} "
+        f"file_project_attributes={file_attributes}"
+    )
     if not quota_was_enforced:
         raise SystemExit("ext4 did not reject a write beyond the project hard quota with EDQUOT.")
 
