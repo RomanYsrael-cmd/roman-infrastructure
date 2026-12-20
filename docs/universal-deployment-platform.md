@@ -25,6 +25,7 @@ Build-only projects use `build-application.yml`. That workflow has no SSH key, p
 | `worker` | Private, non-root container with Docker health; duplicate processing must be declared safe for rolling | Rolling or recreate |
 | `scheduled-job` | Non-root image invoked by a root-managed systemd timer using a validated UTC calendar | Scheduled image replacement; each run is bounded and isolated |
 | `stateful-service` | Non-root container, app-owned persistent directory, isolated network and verified volume archive | Recreate or maintenance, with application-specific backup/restore policy |
+| `stateful-web` | RomanDrive-only persistent HDD project mount, managed loopback HTTP route, fixed quota broker, isolated database and resource bounds | Single-instance maintenance; schema rollback stays blocked until an exact compatible recovery adapter is verified |
 | `game-server` | Stateful service with explicit TCP/UDP bindings, persistent data, health check, and resource caps | Recreate or maintenance; never assumes HTTP routing |
 | `build-only` | Build and test artifact; no server deployment operation is authorized | Immutable Actions artifact plus checksums; signing remains a project-specific release step |
 

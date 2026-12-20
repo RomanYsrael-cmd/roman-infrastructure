@@ -678,6 +678,16 @@
         backup: true
       tags: [romanlms-recovery-controller]
 
+    - name: Install the RomanDrive PostgreSQL first-init role adapter
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/controller/romandrive-db-init.sh"
+        dest: "{{ platform_root }}/controller/romandrive-db-init.sh"
+        owner: root
+        group: root
+        mode: "0444"
+        backup: true
+      tags: [romanlms-recovery-controller, roman-platform-romandrive]
+
     - name: Install the universal application registry validator
       ansible.builtin.copy:
         src: "{{ platform_repo_root }}/deploy/controller/application_registry.py"

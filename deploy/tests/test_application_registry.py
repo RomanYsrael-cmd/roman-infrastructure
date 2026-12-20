@@ -22,10 +22,40 @@ class ApplicationRegistryTests(unittest.TestCase):
             {
                 "sample-static-site", "sample-api", "sample-full-stack", "sample-multi-service",
                 "sample-worker", "sample-scheduled-job", "sample-stateful-service",
-                "sample-game-server", "sample-build-only",
+                "romandrive", "sample-game-server", "sample-build-only",
             },
         )
         validate_registry(self.examples)
+
+    def test_romandrive_stateful_web_profile_is_fixed_to_private_quota_backed_mounts(self):
+        app = copy.deepcopy(self.examples["applications"]["romandrive"])
+        validate_application("romandrive", app)
+        self.assertEqual(app["strategy"], "maintenance")
+        self.assertEqual(app["container_network"], "roman-platform-romandrive")
+        self.assertEqual(app["runtime"]["storage_root"], "/srv/data/romandrive")
+        self.assertEqual(app["runtime"]["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
+        self.assertEqual(app["runtime"]["project_id"], 42042)
+        self.assertEqual(app["runtime"]["ports"][0]["bind_address"], "127.0.0.1")
+
+        mutations = (
+            ("alternate storage root", lambda item: item["runtime"].update(storage_root="/srv/data/other")),
+            ("alternate Nextcloud code root", lambda item: item["runtime"].update(html_root="/srv/apps/other/html")),
+            ("alternate Nextcloud code mount", lambda item: item["runtime"].update(html_container_path="/var/www/other")),
+            ("wrong filesystem", lambda item: item["runtime"].update(filesystem_uuid="00000000-0000-0000-0000-000000000000")),
+            ("wrong project", lambda item: item["runtime"].update(project_id=42043)),
+            ("arbitrary broker socket", lambda item: item["runtime"].update(quota_broker_socket="/run/docker.sock")),
+            ("public listener", lambda item: item["runtime"]["ports"][0].update(bind_address="0.0.0.0")),
+            ("conflicting app port", lambda item: item["runtime"]["ports"][0].update(host_port=18100)),
+            ("alternate Docker subnet", lambda item: item.update(network_subnet="172.30.77.0/24")),
+            ("conflicting Nginx port", lambda item: item["nginx_site"].update(listen_port=18110)),
+            ("unsupported migration adapter", lambda item: item["database"].update(migration_adapter="flyway")),
+            ("unsafe rollout strategy", lambda item: item.update(strategy="blue-green")),
+        )
+        for label, mutate in mutations:
+            invalid = copy.deepcopy(app)
+            mutate(invalid)
+            with self.subTest(mutation=label), self.assertRaises(RegistryError):
+                validate_application("romandrive", invalid)
 
     def test_installed_registry_validates(self):
         validate_registry(self.platform)

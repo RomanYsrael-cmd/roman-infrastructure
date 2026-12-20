@@ -442,6 +442,446 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         with self.assertRaisesRegex(deploy.DeploymentError, "no approved service deployment adapter"):
             deploy.validate_request(request(operation="deploy-service"), CONFIG)
 
+    def test_romandrive_container_is_non_root_quota_scoped_and_private(self):
+        app = self.app("romandrive")
+        value = request(commit_sha=SHA)
+        image = app["image_namespace"] + "@sha256:" + DIGEST
+        with mock.patch.object(deploy, "require_stateful_web_storage"), \
+             mock.patch.object(Path, "mkdir"), mock.patch.object(Path, "chmod"), \
+             mock.patch.object(deploy.os, "chown", create=True), \
+             mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, "42042 ------------P-- /srv/data/romandrive/work/temp\n", "")), \
+             mock.patch.object(deploy, "_secure_env_file", return_value=Path("/safe/romandrive.env")), \
+             mock.patch.object(deploy, "_env_file_values", return_value={
+                 "POSTGRES_HOST": "roman-platform-romandrive-postgres", "POSTGRES_DB": "romandrive",
+                 "POSTGRES_USER": "romandrive_app", "POSTGRES_PASSWORD_FILE": "/run/secrets/romandrive_app_db_password",
+                 "NEXTCLOUD_ADMIN_USER_FILE": "/run/secrets/romandrive_admin_user",
+                 "NEXTCLOUD_ADMIN_PASSWORD_FILE": "/run/secrets/romandrive_admin_password",
+                 "NEXTCLOUD_DATA_DIR": "/var/lib/romandrive/data",
+                 "NEXTCLOUD_TRUSTED_DOMAINS": "romandrive.example.invalid",
+                 "ROMANDRIVE_TRUSTED_DOMAIN": "romandrive.example.invalid",
+                 "ROMANDRIVE_TRUSTED_PROXY": "172.30.76.1",
+                 "ROMANDRIVE_OVERWRITE_PROTOCOL": "https",
+             }), \
+             mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/safe/romandrive.env"), Path("/safe/postgres.env"))), \
+             mock.patch.object(deploy, "_secure_romandrive_secret_file", return_value=Path("/safe/password")):
+            args = deploy._service_container_args(app, value, image, "roman-platform-romandrive-aaaaaaaaaaaa")
+        self.assertIn("--read-only", args)
+        self.assertIn("--cap-drop", args)
+        self.assertIn("ALL", args)
+        self.assertIn("--security-opt", args)
+        self.assertIn("no-new-privileges:true", args)
+        self.assertIn("--user", args)
+        self.assertIn("33:33", args)
+        self.assertIn("--group-add", args)
+        self.assertIn("42042", args)
+        self.assertIn("42043", args)
+        self.assertIn("--memory", args)
+        self.assertIn("288m", args)
+        self.assertIn("--cpus", args)
+        self.assertIn("0.28", args)
+        self.assertIn("127.0.0.1:18110:8080/tcp", args)
+        self.assertIn("type=bind,src=/srv/data/romandrive,dst=/var/lib/romandrive", args)
+        self.assertIn("type=bind,src=/srv/apps/romandrive/html,dst=/var/www/html", args)
+        self.assertIn("type=bind,src=/srv/apps/romandrive/config,dst=/var/www/html/config", args)
+        self.assertIn("type=bind,src=/run/roman-platform/romandrive-quota,dst=/run/romandrive-quota,readonly", args)
+        self.assertIn("type=bind,src=/etc/roman-platform/romandrive/postgres-app-password,dst=/run/secrets/romandrive_app_db_password,readonly", args)
+        self.assertIn("type=bind,src=/etc/roman-platform/romandrive/nextcloud-admin-user,dst=/run/secrets/romandrive_admin_user,readonly", args)
+        self.assertIn("type=bind,src=/etc/roman-platform/romandrive/nextcloud-admin-password,dst=/run/secrets/romandrive_admin_password,readonly", args)
+        self.assertFalse(any("docker.sock" in arg for arg in args))
+
+    def test_romandrive_runtime_environment_requires_fixed_private_https_identity(self):
+        app = self.app("romandrive")
+        app_env = {
+            "POSTGRES_HOST": "roman-platform-romandrive-postgres",
+            "POSTGRES_DB": "romandrive",
+            "POSTGRES_USER": "romandrive_app",
+            "POSTGRES_PASSWORD_FILE": "/run/secrets/romandrive_app_db_password",
+            "NEXTCLOUD_ADMIN_USER_FILE": "/run/secrets/romandrive_admin_user",
+            "NEXTCLOUD_ADMIN_PASSWORD_FILE": "/run/secrets/romandrive_admin_password",
+            "NEXTCLOUD_DATA_DIR": "/var/lib/romandrive/data",
+            "NEXTCLOUD_TRUSTED_DOMAINS": "romandrive.example.invalid",
+            "ROMANDRIVE_TRUSTED_DOMAIN": "romandrive.example.invalid",
+            "ROMANDRIVE_TRUSTED_PROXY": "172.30.76.1",
+            "ROMANDRIVE_OVERWRITE_PROTOCOL": "https",
+        }
+        db_env = {
+            "POSTGRES_DB": "romandrive",
+            "POSTGRES_USER": "romandrive_cluster_admin",
+            "POSTGRES_PASSWORD_FILE": "/run/secrets/romandrive_postgres_admin_password",
+        }
+
+        def call_with(values):
+            with mock.patch.object(deploy, "_service_runtime_env_file", return_value=Path("/safe/runtime.env")), \
+                 mock.patch.object(deploy, "_env_file_values", side_effect=[values, db_env]), \
+                 mock.patch.object(deploy, "_secure_env_file", return_value=Path("/safe/postgres.env")), \
+                 mock.patch.object(deploy, "_secure_romandrive_secret_file", return_value=Path("/safe/secret")):
+                return deploy._stateful_web_database_env(app)
+
+        self.assertEqual(call_with(app_env), (Path("/safe/runtime.env"), Path("/safe/postgres.env")))
+        for key, value in (
+            ("ROMANDRIVE_TRUSTED_DOMAIN", "https://evil.example"),
+            ("NEXTCLOUD_TRUSTED_DOMAINS", "other.example"),
+            ("ROMANDRIVE_TRUSTED_PROXY", "0.0.0.0"),
+            ("ROMANDRIVE_OVERWRITE_PROTOCOL", "http"),
+            ("UNAPPROVED_SECRET", "must-not-enter-runtime"),
+        ):
+            with self.subTest(key=key), self.assertRaisesRegex(deploy.DeploymentError, "application environment"):
+                call_with({**app_env, key: value})
+
+    def test_romandrive_database_container_is_pinned_bounded_and_unpublished(self):
+        app = self.app("romandrive")
+        root_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o444, st_uid=0)
+        with mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/safe/runtime.env"), Path("/safe/postgres.env"))), \
+             mock.patch.object(deploy, "_secure_romandrive_secret_file", return_value=Path("/safe/secret")), \
+             mock.patch.object(deploy, "ROMANDRIVE_DB_INIT_SCRIPT", Path("/opt/roman-platform/controller/romandrive-db-init.sh")), \
+             mock.patch.object(Path, "lstat", return_value=root_file), \
+             mock.patch.object(Path, "mkdir"), mock.patch.object(Path, "chmod"), mock.patch.object(Path, "iterdir", return_value=iter([])), \
+             mock.patch.object(deploy.os, "chown", create=True):
+            args = deploy._stateful_web_database_container_args(app)
+        self.assertIn("docker", args)
+        self.assertIn("--read-only", args)
+        self.assertIn("--cap-drop", args)
+        self.assertIn("ALL", args)
+        self.assertIn("--security-opt", args)
+        self.assertIn("no-new-privileges:true", args)
+        self.assertIn("--user", args)
+        self.assertIn("70:70", args)
+        self.assertIn("--network", args)
+        self.assertIn("roman-platform-romandrive", args)
+        self.assertIn("--memory", args)
+        self.assertIn("80m", args)
+        self.assertIn("--cpus", args)
+        self.assertIn("0.08", args)
+        self.assertIn("--pids-limit", args)
+        self.assertIn("24", args)
+        self.assertIn("docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5", args)
+        self.assertNotIn("--publish", args)
+        self.assertIn("type=bind,src=/srv/apps/romandrive/postgresql,dst=/var/lib/postgresql", args)
+        self.assertIn("type=bind,src=/etc/roman-platform/romandrive/postgres-admin-password,dst=/run/secrets/romandrive_postgres_admin_password,readonly", args)
+        self.assertIn("type=bind,src=/etc/roman-platform/romandrive/postgres-app-password,dst=/run/secrets/romandrive_app_db_password,readonly", args)
+        self.assertIn("type=bind,src=/etc/roman-platform/romandrive/postgres-backup-password,dst=/run/secrets/romandrive_backup_db_password,readonly", args)
+
+    def test_romandrive_database_container_refuses_nonempty_unidentified_storage(self):
+        app = self.app("romandrive")
+        root_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o444, st_uid=0)
+        with mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/safe/runtime.env"), Path("/safe/postgres.env"))), \
+             mock.patch.object(deploy, "_secure_romandrive_secret_file", return_value=Path("/safe/secret")), \
+             mock.patch.object(Path, "lstat", return_value=root_file), \
+             mock.patch.object(Path, "mkdir"), mock.patch.object(Path, "chmod"), mock.patch.object(Path, "iterdir", return_value=iter([Path("/srv/apps/romandrive/postgresql/unknown")])), \
+             mock.patch.object(deploy.os, "chown", create=True):
+            with self.assertRaisesRegex(deploy.DeploymentError, "does not identify a PostgreSQL 18 data directory"):
+                deploy._stateful_web_database_container_args(app)
+
+    def test_romandrive_route_allows_large_streamed_private_transfers(self):
+        route = deploy._route_content(self.app("romandrive"), 18110)
+        self.assertIn("client_max_body_size 0;", route)
+        self.assertIn("client_body_timeout 3600s;", route)
+        self.assertIn("proxy_request_buffering off;", route)
+        self.assertIn("proxy_read_timeout 3600s;", route)
+        self.assertIn("proxy_set_header X-Forwarded-Proto https;", route)
+        self.assertIn("proxy_set_header X-Forwarded-Proto https;", route)
+        self.assertNotIn("client_max_body_size 0;", deploy._route_content(self.app("sample-worker"), 18100))
+
+    def test_romandrive_site_is_loopback_only_and_includes_the_managed_route(self):
+        app = self.app("romandrive")
+        site = deploy._stateful_web_site_content(app)
+        self.assertIn("listen 127.0.0.1:18111;", site)
+        self.assertIn(f"include {deploy.ROMANDRIVE_ROUTE_FILE};", site)
+        self.assertIn("client_max_body_size 0;", site)
+        self.assertNotIn("listen 0.0.0.0", site)
+
+    def test_romandrive_first_route_install_is_root_scoped_and_starts_at_503(self):
+        with tempfile.TemporaryDirectory(prefix="romandrive-nginx-", dir="D:\\CodexTemp") as tmp:
+            root = Path(tmp)
+            route_dir = root / "roman-platform"
+            site_dir = root / "conf.d"
+            route_dir.mkdir()
+            site_dir.mkdir()
+            route_path = route_dir / "active-romandrive.conf"
+            site_path = site_dir / "roman-platform-app-romandrive.conf"
+            app = self.app("romandrive")
+            app["route_file"] = str(route_path)
+            app["nginx_site"]["site_file"] = str(site_path)
+            root_directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+            root_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=0)
+            original_lstat = Path.lstat
+
+            def lstat(path):
+                if path in {route_dir, site_dir}:
+                    return root_directory
+                if path in {route_path, site_path} and path.exists():
+                    return root_file
+                return original_lstat(path)
+
+            with mock.patch.object(deploy, "ROMANDRIVE_ROUTE_FILE", route_path), \
+                 mock.patch.object(deploy, "ROMANDRIVE_NGINX_SITE_FILE", site_path), \
+                 mock.patch.object(Path, "lstat", new=lstat), \
+                 mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+                self.assertEqual(deploy._stateful_web_initialize_route(app), "return 503;\n")
+                self.assertEqual(deploy._stateful_web_initialize_route(app), "return 503;\n")
+            self.assertEqual(route_path.read_text(encoding="utf-8"), "return 503;\n")
+            self.assertIn(str(route_path), site_path.read_text(encoding="utf-8"))
+            self.assertEqual(run.call_count, 4)
+
+    def test_stateful_web_preflight_allows_first_internal_network_creation_and_keeps_memory_floor(self):
+        app = self.app("romandrive")
+        missing_network = subprocess.CompletedProcess([], 1, "", "Error: No such network: roman-platform-romandrive")
+        def resolve_test_path(value):
+            if value == "/srv/apps":
+                return "C:\\srv\\apps"
+            if value == "/srv/apps/docker":
+                return "C:\\srv\\apps\\docker"
+            return value
+        with mock.patch.object(deploy, "require_storage_mounts"), \
+             mock.patch.object(deploy, "docker_root", return_value="/srv/apps/docker"), \
+             mock.patch.object(deploy.os.path, "realpath", side_effect=resolve_test_path), \
+             mock.patch.object(deploy.os.path, "isdir", return_value=True), \
+             mock.patch.object(deploy.shutil, "disk_usage", return_value=SimpleNamespace(free=32 * 1024**3)), \
+             mock.patch.object(deploy.os, "cpu_count", return_value=12), \
+             mock.patch.object(deploy, "available_memory_bytes", return_value=4 * 1024**3), \
+             mock.patch.object(deploy, "run_command", return_value=missing_network) as run:
+            deploy.preflight(app)
+            self.assertIn("docker", run.call_args.args[0])
+
+        with mock.patch.object(deploy, "require_storage_mounts"), \
+             mock.patch.object(deploy, "docker_root", return_value="/srv/apps/docker"), \
+             mock.patch.object(deploy.os.path, "realpath", side_effect=resolve_test_path), \
+             mock.patch.object(deploy.os.path, "isdir", return_value=True), \
+             mock.patch.object(deploy.shutil, "disk_usage", return_value=SimpleNamespace(free=32 * 1024**3)), \
+             mock.patch.object(deploy.os, "cpu_count", return_value=12), \
+             mock.patch.object(deploy, "available_memory_bytes", return_value=3500 * 1024**2), \
+             mock.patch.object(deploy, "run_command", return_value=missing_network):
+            with self.assertRaisesRegex(deploy.DeploymentError, "available memory"):
+                deploy.preflight(app)
+
+    def test_romandrive_cron_unit_uses_a_separate_bounded_container(self):
+        app = {
+            "app_id": "romandrive",
+            "deployment_profile": "stateful-web",
+            "image_namespace": "ghcr.io/romanysrael-cmd/roman-drive",
+            "secret_refs": ["/etc/roman-platform/romandrive/runtime.env"],
+            "runtime": {
+                "network": "roman-platform-romandrive",
+                "uid": 33,
+                "gid": 33,
+                "secret_gid": 42043,
+                "cron_resources": {"memory_mb": 72, "cpu_cores": 0.05, "pids_limit": 16},
+            },
+        }
+        image = "ghcr.io/romanysrael-cmd/roman-drive@sha256:" + "a" * 64
+        with mock.patch.object(deploy, "_service_runtime_env_file", return_value=Path("/etc/roman-platform/romandrive/runtime.env")), \
+             mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/x"), Path("/y"))):
+            service, timer = deploy._stateful_web_cron_unit_content(app, image)
+        self.assertIn("docker run --rm --name roman-platform-romandrive-cron", service)
+        self.assertIn("--memory 72m --cpus 0.05", service)
+        self.assertIn("--pids-limit 16", service)
+        self.assertIn("--network roman-platform-romandrive --user 33:33", service)
+        self.assertIn("--entrypoint php", service)
+        self.assertIn("dst=/var/www/html,readonly", service)
+        self.assertNotIn("postgres-app-password", service)
+        self.assertIn("/var/www/html/cron.php", service)
+        self.assertIn("ExecStopPost=-/usr/bin/docker rm --force roman-platform-romandrive-cron", service)
+        self.assertIn("NoNewPrivileges=yes", service)
+        self.assertIn("RestrictAddressFamilies=AF_UNIX", service)
+        self.assertIn("OnUnitActiveSec=5min", timer)
+        self.assertNotIn("docker.sock", service)
+        self.assertNotIn("--publish", service)
+        with mock.patch.object(deploy, "_service_runtime_env_file", return_value=Path("/etc/roman-platform/romandrive/runtime.env")), \
+             mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/x"), Path("/y"))):
+            with self.assertRaisesRegex(deploy.DeploymentError, "immutable image digest"):
+                deploy._stateful_web_cron_unit_content(app, "ghcr.io/attacker/image:latest")
+            with self.assertRaisesRegex(deploy.DeploymentError, "cron profile is invalid"):
+                deploy._stateful_web_cron_unit_content({**app, "app_id": "other"}, image)
+
+    def test_romandrive_backup_preflight_requires_root_owned_adapter_and_off_host_encryption(self):
+        adapter = Path("/usr/local/libexec/roman-platform/romandrive-backup")
+        info = SimpleNamespace(st_mode=stat.S_IFREG | 0o755, st_uid=0)
+        ready = {"ok": True, "off_host": True, "encrypted": True, "repository_available": True}
+        with mock.patch.object(deploy, "ROMANDRIVE_BACKUP_ADAPTER", adapter), \
+             mock.patch.object(Path, "lstat", return_value=info), \
+             mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(ready), "")) as run:
+            deploy._stateful_web_backup_preflight()
+        run.assert_called_once_with([str(adapter), "preflight"], timeout=30, check=False)
+
+        for changed in (
+            {**ready, "off_host": False},
+            {**ready, "encrypted": False},
+            {**ready, "repository_available": False},
+            {key: value for key, value in ready.items() if key != "ok"},
+        ):
+            with self.subTest(status=changed), \
+                 mock.patch.object(deploy, "ROMANDRIVE_BACKUP_ADAPTER", adapter), \
+                 mock.patch.object(Path, "lstat", return_value=info), \
+                 mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(changed), "")):
+                with self.assertRaisesRegex(deploy.DeploymentError, "destination is not ready"):
+                    deploy._stateful_web_backup_preflight()
+
+    def test_romandrive_broker_status_allows_safe_read_only_state_and_rejects_invalid_limits(self):
+        app = self.app("romandrive")
+        runtime = app["runtime"]
+        status = {
+            "mount_verified": True,
+            "filesystem_uuid": runtime["filesystem_uuid"],
+            "filesystem_type": "ext4",
+            "project_id": runtime["project_id"],
+            "project_quota_active": True,
+            "kernel_limit_matches_effective": True,
+            "protected_headroom_bytes": 100_000_000_000,
+            "writes_blocked": True,
+            "filesystem_capacity_bytes": 983_000_000_000,
+            "filesystem_available_bytes": 120_000_000_000,
+            "project_usage_bytes": 320_000_000_000,
+            "configured_quota_bytes": 300_000_000_000,
+            "effective_quota_bytes": 300_000_000_000,
+            "remaining_write_budget_bytes": 0,
+        }
+        self.assertTrue(deploy._valid_romandrive_broker_status({"ok": True, "status": status}, runtime))
+
+        unknown_reservations = {**status, "effective_quota_bytes": None, "remaining_write_budget_bytes": None}
+        self.assertTrue(deploy._valid_romandrive_broker_status({"ok": True, "status": unknown_reservations}, runtime))
+
+        for invalid in (
+            {**status, "effective_quota_bytes": 301_000_000_000},
+            {**status, "writes_blocked": False},
+            {**status, "filesystem_available_bytes": 984_000_000_000},
+            {**status, "project_id": runtime["project_id"] + 1},
+        ):
+            with self.subTest(status=invalid):
+                self.assertFalse(deploy._valid_romandrive_broker_status({"ok": True, "status": invalid}, runtime))
+
+    def test_romandrive_backup_snapshot_requires_verified_snapshot_identity(self):
+        adapter = Path("/usr/local/libexec/roman-platform/romandrive-backup")
+        valid = {"ok": True, "verified": True, "snapshot_id": "abcdef0123456789", "snapshot_sha256": "a" * 64}
+        with mock.patch.object(deploy, "ROMANDRIVE_BACKUP_ADAPTER", adapter), \
+             mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(valid), "")) as run:
+            self.assertEqual(deploy._stateful_web_backup_snapshot(SHA), {
+                "snapshot_id": valid["snapshot_id"], "snapshot_sha256": valid["snapshot_sha256"],
+            })
+        run.assert_called_once_with([str(adapter), "snapshot", "--commit-sha", SHA], timeout=3600, check=False)
+
+        for changed in (
+            {**valid, "verified": False},
+            {**valid, "snapshot_id": "bad id"},
+            {**valid, "snapshot_sha256": "not-a-digest"},
+        ):
+            with self.subTest(status=changed), \
+                 mock.patch.object(deploy, "ROMANDRIVE_BACKUP_ADAPTER", adapter), \
+                 mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(changed), "")):
+                with self.assertRaisesRegex(deploy.DeploymentError, "snapshot could not be verified"):
+                    deploy._stateful_web_backup_snapshot(SHA)
+
+        with mock.patch.object(deploy, "ROMANDRIVE_BACKUP_ADAPTER", adapter), \
+             mock.patch.object(deploy, "run_command") as run:
+            with self.assertRaisesRegex(deploy.DeploymentError, "release identity is invalid"):
+                deploy._stateful_web_backup_snapshot("invalid")
+        run.assert_not_called()
+
+    def test_romandrive_schema_rollback_stays_fail_closed_without_compatibility_proof(self):
+        app = self.app("romandrive")
+        app["state_file"] = "/tmp/romandrive-state.json"
+        state = {
+            "active": {"profile": "stateful-web", "commit_sha": SHA},
+            "previous": {"profile": "stateful-web", "commit_sha": "b" * 40},
+        }
+        with mock.patch.object(deploy, "_read_state", return_value=state):
+            with self.assertRaisesRegex(deploy.DeploymentError, "schema-compatibility recovery adapter is verified"):
+                deploy._rollback_service({"release": {}}, app)
+
+    def test_romandrive_storage_preflight_requires_exact_uuid_project_and_active_quota(self):
+        app = self.app("romandrive")
+        quota_status = {
+            "mount_verified": True,
+            "filesystem_uuid": app["runtime"]["filesystem_uuid"],
+            "filesystem_type": "ext4",
+            "project_id": app["runtime"]["project_id"],
+            "project_quota_active": True,
+            "kernel_limit_matches_effective": True,
+            "protected_headroom_bytes": 100_000_000_000,
+            "writes_blocked": False,
+            "filesystem_capacity_bytes": 983_000_000_000,
+            "filesystem_available_bytes": 971_000_000_000,
+            "project_usage_bytes": 0,
+            "configured_quota_bytes": 300_000_000_000,
+            "effective_quota_bytes": 300_000_000_000,
+            "remaining_write_budget_bytes": 250_000_000_000,
+        }
+        with tempfile.TemporaryDirectory(prefix="romandrive-project-", dir="D:\\CodexTemp") as tmp:
+            mount = Path(tmp) / "data-mount"
+            root = mount / "romandrive"
+            (root / "data").mkdir(parents=True)
+            (root / "work").mkdir()
+            app["runtime"]["storage_root"] = str(root)
+            findmnt = subprocess.CompletedProcess([], 0, json.dumps({"filesystems": [{
+                "target": str(mount),
+                "uuid": app["runtime"]["filesystem_uuid"],
+                "fstype": "ext4",
+                "options": "rw,relatime,prjquota",
+            }]}), "")
+            lsattr = subprocess.CompletedProcess([], 0, f"42042 ------------P-- {root}\n", "")
+            def command(args, **_kwargs):
+                return findmnt if args[0] == "findmnt" else lsattr
+            with mock.patch.object(deploy, "ROMANDRIVE_PROJECT_ROOT", root), \
+                 mock.patch.object(deploy, "ROMANDRIVE_DATA_MOUNT", mount), \
+                 mock.patch.object(deploy, "require_storage_mounts"), \
+                 mock.patch.object(deploy, "run_command", side_effect=command) as run, \
+                 mock.patch.object(deploy, "_romandrive_broker_status", return_value=quota_status):
+                self.assertEqual(deploy.require_stateful_web_storage(app), quota_status)
+            self.assertEqual(run.call_count, 4)
+
+            wrong_fs = subprocess.CompletedProcess([], 0, json.dumps({"filesystems": [{
+                "target": str(mount), "uuid": "00000000-0000-0000-0000-000000000000",
+                "fstype": "ext4", "options": "rw,prjquota",
+            }]}), "")
+            with mock.patch.object(deploy, "ROMANDRIVE_PROJECT_ROOT", root), \
+                 mock.patch.object(deploy, "ROMANDRIVE_DATA_MOUNT", mount), \
+                 mock.patch.object(deploy, "require_storage_mounts"), \
+                 mock.patch.object(deploy, "run_command", return_value=wrong_fs), \
+                 mock.patch.object(deploy, "_romandrive_broker_status") as broker:
+                with self.assertRaisesRegex(deploy.DeploymentError, "registered ext4 project-quota filesystem"):
+                    deploy.require_stateful_web_storage(app)
+            broker.assert_not_called()
+
+    def test_romandrive_network_must_match_the_registered_private_subnet(self):
+        app = self.app("romandrive")
+        network = {"Driver": "bridge", "Internal": True, "Labels": {"roman.platform.app": "romandrive"},
+                   "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.1"}]}}
+        with mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(network), "")):
+            deploy._service_network(app)
+        network["IPAM"]["Config"][0]["Subnet"] = "172.30.75.0/24"
+        with mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(network), "")):
+            with self.assertRaisesRegex(deploy.DeploymentError, "exact registered identity and subnet"):
+                deploy._service_network(app)
+
+    def test_romandrive_network_creation_requests_an_internal_exact_subnet(self):
+        app = self.app("romandrive")
+        responses = [
+            subprocess.CompletedProcess([], 1, "", "Error: No such network: roman-platform-romandrive"),
+            subprocess.CompletedProcess([], 0, "created-network-id", ""),
+        ]
+        with mock.patch.object(deploy, "run_command", side_effect=responses) as run:
+            deploy._service_network(app)
+        create_args = run.call_args_list[1].args[0]
+        self.assertIn("--internal", create_args)
+        self.assertIn("--subnet", create_args)
+        self.assertIn("172.30.76.0/24", create_args)
+        self.assertIn("--gateway", create_args)
+        self.assertIn("172.30.76.1", create_args)
+
+    def test_romandrive_network_malformed_identity_fails_closed(self):
+        app = self.app("romandrive")
+        malformed_networks = (
+            {"Driver": "bridge", "Labels": {"roman.platform.app": "romandrive"}, "IPAM": None},
+            {"Driver": "bridge", "Internal": False, "Labels": {"roman.platform.app": "romandrive"}, "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.1"}]}},
+            {"Driver": "bridge", "Internal": True, "Labels": {"roman.platform.app": "romandrive"}, "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.254"}]}},
+            {"Driver": "bridge", "Labels": None, "IPAM": {"Config": [{"Subnet": "172.30.76.0/24", "Gateway": "172.30.76.1"}]}},
+            {"Driver": "bridge", "Labels": {"roman.platform.app": "romandrive"}, "IPAM": {"Config": [None]}},
+        )
+        for network in malformed_networks:
+            with self.subTest(network=network), \
+                 mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(network), "")), \
+                 self.assertRaisesRegex(deploy.DeploymentError, "exact registered identity and subnet"):
+                deploy._service_network(app)
+
     def test_service_container_args_enforce_resources_secrets_and_udp_ports(self):
         app = self.app("sample-game-server")
         value = request(commit_sha=SHA)
