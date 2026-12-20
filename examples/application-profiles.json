@@ -599,12 +599,12 @@
         "nextcloud_admin_password_file": "/etc/roman-platform/romandrive/nextcloud-admin-password",
         "container_resources": {
           "cpu_cores": 0.28,
-          "memory_mb": 288,
+          "memory_mb": 264,
           "pids_limit": 40
         },
         "cron_resources": {
           "cpu_cores": 0.05,
-          "memory_mb": 72,
+          "memory_mb": 96,
           "pids_limit": 16
         },
         "backup_adapter": "external-encrypted-restic",

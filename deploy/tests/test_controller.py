@@ -476,7 +476,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("42042", args)
         self.assertIn("42043", args)
         self.assertIn("--memory", args)
-        self.assertIn("288m", args)
+        self.assertIn("264m", args)
         self.assertIn("--cpus", args)
         self.assertIn("0.28", args)
         self.assertIn("--device-read-bps", args)
@@ -575,7 +575,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                 "roman.platform.app": "romandrive", "io.roman.deployment.caller-revision": commit,
             }},
             "HostConfig": {"ReadonlyRootfs": True, "NetworkMode": runtime["network"],
-                "RestartPolicy": {"Name": "unless-stopped"}, "Memory": 288 * 1024**2,
+                "RestartPolicy": {"Name": "unless-stopped"}, "Memory": 264 * 1024**2,
                 "NanoCpus": 280_000_000, "PidsLimit": 40, "CapDrop": ["ALL"],
                 "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {}},
             "Mounts": [{"Source": source, "Destination": destination, "RW": rw} for source, destination, rw in mounts],
@@ -747,7 +747,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                 "uid": 33,
                 "gid": 33,
                 "secret_gid": 42043,
-                "cron_resources": {"memory_mb": 72, "cpu_cores": 0.05, "pids_limit": 16},
+                "cron_resources": {"memory_mb": 96, "cpu_cores": 0.05, "pids_limit": 16},
             },
         }
         image = "ghcr.io/romanysrael-cmd/roman-drive@sha256:" + "a" * 64
@@ -756,7 +756,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
              mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/x"), Path("/y"))):
             service, timer = deploy._stateful_web_cron_unit_content(app, image)
         self.assertIn("docker run --rm --name roman-platform-romandrive-cron", service)
-        self.assertIn("--memory 72m --cpus 0.05", service)
+        self.assertIn("--memory 96m --cpus 0.05", service)
         self.assertIn("--pids-limit 16", service)
         self.assertIn("--device-read-bps /dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:10000000", service)
         self.assertIn("--device-write-bps /dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:5000000", service)

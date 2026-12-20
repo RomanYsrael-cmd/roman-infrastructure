@@ -694,8 +694,8 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or runtime.get("app_db_password_file") != database.get("app_password_file")
             or runtime.get("nextcloud_admin_user_file") != "/etc/roman-platform/romandrive/nextcloud-admin-user"
             or runtime.get("nextcloud_admin_password_file") != "/etc/roman-platform/romandrive/nextcloud-admin-password"
-            or runtime.get("container_resources") != {"cpu_cores": 0.28, "memory_mb": 288, "pids_limit": 40}
-            or runtime.get("cron_resources") != {"cpu_cores": 0.05, "memory_mb": 72, "pids_limit": 16}
+            or runtime.get("container_resources") != {"cpu_cores": 0.28, "memory_mb": 264, "pids_limit": 40}
+            or runtime.get("cron_resources") != {"cpu_cores": 0.05, "memory_mb": 96, "pids_limit": 16}
             or app.get("resources") != {"cpu_cores": 0.5, "memory_mb": 512, "pids_limit": 128}
             or not isinstance(app.get("secret_refs"), list)
             or not {

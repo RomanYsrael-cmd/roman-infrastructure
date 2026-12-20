@@ -88,6 +88,8 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["nginx_site"]["listen_port"], 18111)
         self.assertEqual(app["runtime"]["storage_root"], "/srv/data/romandrive")
         self.assertEqual(app["runtime"]["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
+        self.assertEqual(app["runtime"]["container_resources"]["memory_mb"], 264)
+        self.assertEqual(app["runtime"]["cron_resources"]["memory_mb"], 96)
         self.assertNotIn("automatic_release_operation", app)
         validate_registry(self.platform)
 
