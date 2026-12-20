@@ -83,9 +83,10 @@ sudo -n env \
 	ROMANDRIVE_TEST_UUID="$filesystem_uuid" \
 	ROMANDRIVE_TEST_MOUNT="$mount_dir" \
 	python3 - <<'PY'
-import errno
+import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -121,17 +122,49 @@ with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]
         raise SystemExit("Kernel project quota did not report the exact initial hard limit.")
 
     large_file = data / "synthetic-over-limit.bin"
-    quota_was_enforced = False
-    with large_file.open("wb", buffering=0) as output:
-        for _ in range(128):
-            try:
-                output.write(b"R" * (256 * 1024))
-                os.fsync(output.fileno())
-            except OSError as error:
-                if error.errno != errno.EDQUOT:
-                    raise
-                quota_was_enforced = True
-                break
+    writer_uid = int(os.environ["SUDO_UID"])
+    writer_gid = int(os.environ["SUDO_GID"])
+    if writer_uid == 0:
+        raise SystemExit("The disposable quota test needs a non-root CI writer.")
+    data.chown(writer_uid, writer_gid)
+    writer_script = r"""
+import errno
+import json
+import os
+import sys
+
+path = sys.argv[1]
+if os.geteuid() == 0:
+    raise SystemExit("writer unexpectedly retained root identity")
+quota_was_enforced = False
+with open(path, "wb", buffering=0) as output:
+    for _ in range(128):
+        try:
+            output.write(b"R" * (256 * 1024))
+            os.fsync(output.fileno())
+        except OSError as error:
+            if error.errno != errno.EDQUOT:
+                raise
+            quota_was_enforced = True
+            break
+print(json.dumps({"uid": os.geteuid(), "quota_enforced": quota_was_enforced}))
+"""
+
+    def drop_to_ci_writer() -> None:
+        if hasattr(os, "setgroups"):
+            os.setgroups([])
+        os.setgid(writer_gid)
+        os.setuid(writer_uid)
+
+    writer_result = subprocess.run(
+        [sys.executable, "-c", writer_script, str(large_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+        preexec_fn=drop_to_ci_writer,
+    )
+    writer_state = json.loads(writer_result.stdout)
+    quota_was_enforced = writer_state["quota_enforced"] is True
     used_after_attempt, reported_limit = host._project_quota()
     file_attributes = subprocess.run(
         ["lsattr", "-p", "-d", "--", str(large_file)],
@@ -141,7 +174,8 @@ with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]
     ).stdout.strip()
     print(
         "Post-write fixture state: "
-        f"quota_enforced={quota_was_enforced} used_bytes={used_after_attempt} "
+        f"writer_uid={writer_state['uid']} quota_enforced={quota_was_enforced} "
+        f"used_bytes={used_after_attempt} "
         f"hard_limit_bytes={reported_limit} file_size={large_file.stat().st_size} "
         f"file_project_attributes={file_attributes}"
     )
