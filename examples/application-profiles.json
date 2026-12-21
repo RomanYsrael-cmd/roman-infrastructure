@@ -554,11 +554,11 @@
       "container_publish": false,
       "network_subnet": "172.30.76.0/24",
       "route_file": "/etc/roman-platform/nginx/active-romandrive.conf",
-      "route_health_url": "http://127.0.0.1:18111/status.php",
+      "route_health_url": "http://127.0.0.1:18110/status.php",
       "nginx_site": {
         "site_file": "/etc/nginx/conf.d/roman-platform-app-romandrive.conf",
         "listen_address": "127.0.0.1",
-        "listen_port": 18111
+        "listen_port": 18110
       },
       "health_path": "/status.php",
       "expected_health_text": "\"installed\":true",

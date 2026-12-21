@@ -1930,7 +1930,7 @@ def _stateful_web_site_content(app: dict[str, Any]) -> str:
         not isinstance(site, dict)
         or Path(site.get("site_file", "")) != ROMANDRIVE_NGINX_SITE_FILE
         or site.get("listen_address") != "127.0.0.1"
-        or site.get("listen_port") != 18111
+        or site.get("listen_port") != 18110
         or Path(app.get("route_file", "")) != ROMANDRIVE_ROUTE_FILE
     ):
         raise DeploymentError("The RomanDrive Nginx site identity is invalid.")
@@ -1944,7 +1944,7 @@ def _stateful_web_site_content(app: dict[str, Any]) -> str:
         "limit_conn_zone $server_name zone=romandrive_total_connections:1m;\n"
         "limit_conn_zone $romandrive_upload_key zone=romandrive_upload_connections:1m;\n"
         "server {\n"
-        "    listen 127.0.0.1:18111;\n"
+        "    listen 127.0.0.1:18110;\n"
         "    server_name _;\n"
         "    client_max_body_size 12g;\n"
         "    client_body_timeout 3600s;\n"
@@ -2054,7 +2054,7 @@ def _set_stateful_web_route(app: dict[str, Any], content: str) -> str:
 def _stateful_web_route_to_maintenance(app: dict[str, Any]) -> str:
     previous = _set_stateful_web_route(app, "return 503;\n")
     result = run_command(
-        ["curl", "--max-time", "5", "--silent", "--output", os.devnull, "--write-out", "%{http_code}", "http://127.0.0.1:18111/"],
+        ["curl", "--max-time", "5", "--silent", "--output", os.devnull, "--write-out", "%{http_code}", "http://127.0.0.1:18110/"],
         timeout=10,
         check=False,
     )

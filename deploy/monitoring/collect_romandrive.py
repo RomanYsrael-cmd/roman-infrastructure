@@ -19,7 +19,7 @@ BROKER_SOCKET = "/run/roman-platform/romandrive-quota/broker.sock"
 EXPECTED_UUID = "dd635258-6475-4588-b5c5-5de99eeed185"
 EXPECTED_PROJECT_ID = 42042
 EXPECTED_HEADROOM_BYTES = 100_000_000_000
-APPLICATION_HEALTH_URL = "http://127.0.0.1:18111/status.php"
+APPLICATION_HEALTH_URL = "http://127.0.0.1:18110/status.php"
 TRUSTED_DOMAIN_FILE = Path("/etc/roman-platform/romandrive/runtime.env")
 TRUSTED_DOMAIN_PATTERN = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"

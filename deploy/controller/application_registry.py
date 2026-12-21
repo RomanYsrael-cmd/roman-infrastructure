@@ -645,7 +645,7 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or set(nginx_site) != {"site_file", "listen_address", "listen_port"}
             or nginx_site.get("site_file") != "/etc/nginx/conf.d/roman-platform-app-romandrive.conf"
             or nginx_site.get("listen_address") != "127.0.0.1"
-            or nginx_site.get("listen_port") != 18111
+            or nginx_site.get("listen_port") != 18110
             or not isinstance(app.get("health_path"), str)
             or app["health_path"] != "/status.php"
             or not isinstance(app.get("expected_health_text"), str)
@@ -666,7 +666,7 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or not network.is_private
             or network.prefixlen != 24
             or not isinstance(app.get("route_health_url"), str)
-            or app["route_health_url"] != "http://127.0.0.1:18111/status.php"
+            or app["route_health_url"] != "http://127.0.0.1:18110/status.php"
         ):
             raise RegistryError("stateful-web route and private network must match the registered loopback service")
         database = app.get("database")

@@ -75,7 +75,7 @@ class ApplicationRegistryTests(unittest.TestCase):
             ("alternate Docker subnet", lambda item: item.update(network_subnet="172.30.77.0/24")),
             ("database network collision", lambda item: item["runtime"].update(database_network="roman-platform-other")),
             ("database subnet changed", lambda item: item["runtime"].update(database_network_subnet="172.30.79.0/24")),
-            ("conflicting Nginx port", lambda item: item["nginx_site"].update(listen_port=18110)),
+            ("conflicting Nginx port", lambda item: item["nginx_site"].update(listen_port=18112)),
             ("unsupported migration adapter", lambda item: item["database"].update(migration_adapter="flyway")),
             ("unsafe rollout strategy", lambda item: item.update(strategy="blue-green")),
         )
@@ -104,7 +104,7 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["network_subnet"], "172.30.76.0/24")
         self.assertEqual(app["runtime"]["database_network_subnet"], "172.30.78.0/24")
         self.assertEqual(app["nginx_site"]["listen_address"], "127.0.0.1")
-        self.assertEqual(app["nginx_site"]["listen_port"], 18111)
+        self.assertEqual(app["nginx_site"]["listen_port"], 18110)
         self.assertEqual(app["runtime"]["storage_root"], "/srv/data/romandrive")
         self.assertEqual(app["runtime"]["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
         self.assertEqual(app["runtime"]["container_resources"]["memory_mb"], 256)
