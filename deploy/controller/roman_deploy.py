@@ -59,6 +59,9 @@ ROMANDRIVE_ROUTE_FILE = Path("/etc/roman-platform/nginx/active-romandrive.conf")
 ROMANDRIVE_NGINX_SITE_FILE = Path("/etc/nginx/conf.d/roman-platform-app-romandrive.conf")
 ROMANDRIVE_CRON_SERVICE = Path("/etc/systemd/system/roman-platform-romandrive-cron.service")
 ROMANDRIVE_CRON_TIMER = Path("/etc/systemd/system/roman-platform-romandrive-cron.timer")
+ROMANDRIVE_UPLOAD_GUARD_SCRIPT = Path("/opt/roman-platform/bin/romandrive-network-guard.py")
+ROMANDRIVE_UPLOAD_GUARD_SERVICE = "romandrive-quota-guard.service"
+ROMANDRIVE_UPLOAD_GUARD_TIMER = "romandrive-quota-guard.timer"
 ROMANDRIVE_MIN_HEADROOM_BYTES = 100_000_000_000
 ROMANDRIVE_TRUSTED_DOMAIN_RE = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
@@ -1962,6 +1965,39 @@ def _stateful_web_site_content(app: dict[str, Any]) -> str:
     )
 
 
+def _stateful_web_require_upload_guard() -> None:
+    path = ROMANDRIVE_UPLOAD_GUARD_SCRIPT
+    try:
+        info = path.lstat()
+        resolved_path = path.resolve(strict=True)
+    except OSError as exc:
+        raise DeploymentError("The fixed RomanDrive upload bandwidth guard is not installed.") from exc
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != 0
+        or stat.S_IMODE(info.st_mode) & 0o022
+        or not (stat.S_IMODE(info.st_mode) & 0o111)
+        or resolved_path != path
+    ):
+        raise DeploymentError("The RomanDrive upload guard has unsafe ownership or path identity.")
+    for operation in ("is-enabled", "is-active"):
+        status = run_command(["systemctl", operation, "--quiet", ROMANDRIVE_UPLOAD_GUARD_TIMER], timeout=15, check=False)
+        if status.returncode != 0:
+            raise DeploymentError("The persistent RomanDrive upload bandwidth guard timer is not enabled and active.")
+
+
+def _stateful_web_apply_upload_guard() -> None:
+    _stateful_web_require_upload_guard()
+    run_command(["systemctl", "start", ROMANDRIVE_UPLOAD_GUARD_SERVICE], timeout=15)
+    checked = run_command(
+        ["/usr/bin/python3", "-I", str(ROMANDRIVE_UPLOAD_GUARD_SCRIPT), "--check"],
+        timeout=10,
+        check=False,
+    )
+    if checked.returncode != 0:
+        raise DeploymentError("The active RomanDrive container has no verified upload bandwidth limit.")
+
+
 def _stateful_web_initialize_route(app: dict[str, Any]) -> str:
     """Install only RomanDrive's loopback Nginx site, initially returning 503."""
     route_path = Path(app["route_file"])
@@ -2240,6 +2276,7 @@ def _ensure_stateful_web_bridge(
     gateway: str,
     internal: bool,
     no_masquerade: bool = False,
+    bridge_name: str | None = None,
 ) -> None:
     inspected = run_command(["docker", "network", "inspect", "--format", "{{json .}}", name], timeout=15, check=False)
     if inspected.returncode == 0:
@@ -2253,6 +2290,8 @@ def _ensure_stateful_web_bridge(
             create.append("--internal")
         if no_masquerade:
             create.extend(["--opt", "com.docker.network.bridge.enable_ip_masquerade=false"])
+        if bridge_name is not None:
+            create.extend(["--opt", f"com.docker.network.bridge.name={bridge_name}"])
         create.extend([
             "--subnet", subnet, "--gateway", gateway,
             "--label", f"roman.platform.app={app['app_id']}",
@@ -2284,6 +2323,7 @@ def _ensure_stateful_web_bridge(
         or subnets != [subnet]
         or gateways != [gateway]
         or (no_masquerade and options.get("com.docker.network.bridge.enable_ip_masquerade") != "false")
+        or (bridge_name is not None and options.get("com.docker.network.bridge.name") != bridge_name)
     ):
         raise DeploymentError("The RomanDrive bridge does not match its exact registered identity and subnet.")
 
@@ -2293,6 +2333,7 @@ def _service_network(app: dict[str, Any]) -> None:
     if app.get("deployment_profile") == "stateful-web":
         _ensure_stateful_web_bridge(
             app, name=runtime["network"], subnet=runtime["network_subnet"], gateway="172.30.76.1", internal=True,
+            bridge_name=runtime["upload_guard_bridge"],
         )
         _ensure_stateful_web_bridge(
             app, name=runtime["database_network"], subnet=runtime["database_network_subnet"], gateway="172.30.78.1", internal=True,
@@ -2467,7 +2508,9 @@ def _service_container_args(
         "--label", f"io.roman.deployment.caller-revision={request['commit_sha']}",
     ])
     if stateful_web:
-        args.extend(["--ip", runtime["app_ip"]])
+        args.extend(["--label", "roman.platform.component=app"])
+    if stateful_web:
+        args.extend(["--ip", runtime["app_ip"], "--mac-address", runtime["upload_guard_mac"]])
     if not scheduled:
         args.extend(["--restart", "unless-stopped"])
     if stateful_web:
@@ -2618,7 +2661,9 @@ def _service_container_available(app: dict[str, Any], release: dict[str, Any], *
         for item in mounts if isinstance(item, dict)
     }
     app_identity_valid = (
-        config.get("User") == f"{runtime['uid']}:{runtime['gid']}"
+        labels.get("roman.platform.profile") == "stateful-web"
+        and labels.get("roman.platform.component") == "app"
+        and config.get("User") == f"{runtime['uid']}:{runtime['gid']}"
         and host.get("ReadonlyRootfs") is True
         and host.get("NetworkMode") == runtime["network"]
         and restart.get("Name") == "unless-stopped"
@@ -2633,6 +2678,8 @@ def _service_container_available(app: dict[str, Any], release: dict[str, Any], *
         and set(networks) == {runtime["network"], runtime["database_network"]}
         and isinstance(networks.get(runtime["network"]), dict)
         and networks[runtime["network"]].get("IPAddress") == runtime["app_ip"]
+        and isinstance(networks[runtime["network"]].get("MacAddress"), str)
+        and networks[runtime["network"]]["MacAddress"].lower() == runtime["upload_guard_mac"]
         and isinstance(networks.get(runtime["database_network"]), dict)
         and networks[runtime["database_network"]].get("IPAddress") == runtime["app_database_ip"]
     )
@@ -2729,6 +2776,7 @@ def _stateful_web_recreate_release(app: dict[str, Any], release: dict[str, Any])
             raise DeploymentError("The retained RomanDrive containers did not match their registered isolation policy.")
         run_command(["docker", "start", app_name], timeout=30)
         _wait_service_container(app_name, int(app["runtime"]["readiness_timeout_seconds"]))
+        _stateful_web_apply_upload_guard()
         run_command(["docker", "start", web_name], timeout=30)
         _wait_service_container(web_name, int(app["runtime"]["readiness_timeout_seconds"]))
         _wait_http(
@@ -2949,6 +2997,7 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
     if profile == "stateful-web":
         require_stateful_web_storage(app)
         _stateful_web_backup_preflight()
+        _stateful_web_require_upload_guard()
     image = request["image"]
     with registry_session(app, request) as env:
         run_command(["docker", "pull", image], env=env, timeout=600)
@@ -2995,6 +3044,7 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
             if _service_container_available(app, active):
                 _wait_service_container(container, int(runtime.get("readiness_timeout_seconds", 180)))
                 if profile == "stateful-web":
+                    _stateful_web_apply_upload_guard()
                     _wait_service_container(active["web_container"], int(runtime["readiness_timeout_seconds"]))
                     _wait_http(
                         app["route_health_url"], app["expected_health_text"], int(runtime["readiness_timeout_seconds"]),
@@ -3068,6 +3118,7 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
                 candidate_started = True
             _wait_service_container(candidate, int(runtime.get("readiness_timeout_seconds", 180)))
             if profile == "stateful-web":
+                _stateful_web_apply_upload_guard()
                 run_command(["docker", "start", candidate_web], timeout=30)
                 _wait_service_container(candidate_web, int(runtime["readiness_timeout_seconds"]))
             verify_release_origin(request, app)
@@ -3145,8 +3196,9 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
                         _stateful_web_recreate_release(app, active)
                     elif active:
                         run_command(["docker", "start", active["container"]], timeout=30, check=False)
-                        run_command(["docker", "start", active["web_container"]], timeout=30, check=False)
                         _wait_service_container(active["container"], int(runtime["readiness_timeout_seconds"]))
+                        _stateful_web_apply_upload_guard()
+                        run_command(["docker", "start", active["web_container"]], timeout=30, check=False)
                         _wait_service_container(active["web_container"], int(runtime["readiness_timeout_seconds"]))
                         if stateful_web_maintenance_set:
                             _stateful_web_set_maintenance(active["container"], False)

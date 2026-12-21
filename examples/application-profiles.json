@@ -575,6 +575,8 @@
         "database_network": "roman-platform-romandrive-database",
         "network_subnet": "172.30.76.0/24",
         "database_network_subnet": "172.30.78.0/24",
+        "upload_guard_bridge": "br-romandrive",
+        "upload_guard_mac": "02:42:ac:1e:4c:03",
         "app_ip": "172.30.76.3",
         "app_fpm_port": 9000,
         "app_database_ip": "172.30.78.3",

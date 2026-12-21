@@ -92,6 +92,11 @@ jobs:
           python3 -m pip install --disable-pip-version-check --no-input ansible-core==2.22.0
           ansible-playbook --syntax-check -i 'roman_servers,' deploy/ansible/install.yml
 
+      - name: Test RomanDrive upload bandwidth guard
+        if: ${{ steps.changes.outputs.controller == 'true' || steps.changes.outputs.ansible == 'true' }}
+        working-directory: deploy/tests
+        run: PYTHONPATH=../.. python3 -m unittest test_romandrive_network_guard -v
+
       - name: Run focused monitoring regression checks
         if: ${{ steps.changes.outputs.monitoring == 'true' }}
         working-directory: deploy/tests

@@ -10,7 +10,7 @@ Use this runbook after an application and its reusable workflow are registered a
 4. If migrations are pending, verify a fresh recoverable backup and writer quiescence before execution. Ordinary releases with no pending migrations skip the backup and writer stop; the audited post-migration activation recovery below is an explicit exception and takes a fresh full backup.
 5. Do not proceed if the controller and migrator are on incompatible revisions or if the live capacity/port/routing preflight fails.
 
-For RomanDrive, also follow the [quota broker provisioning guide](romandrive-quota-broker.md). The broker remains uninstalled and inactive by default. Do not deploy the stateful-web profile until the exact HDD UUID, active ext4 project quota, inherited project ID 42042, fail-closed policy, and broker status have been verified. Filesystem feature activation is a separate maintenance operation and is not part of application rollout.
+For RomanDrive, also follow the [quota broker provisioning guide](romandrive-quota-broker.md) and [upload bandwidth guard guide](ROMANDRIVE_UPLOAD_BANDWIDTH_GUARD.md). Both remain uninstalled and inactive by default. Do not deploy the stateful-web profile until the exact HDD UUID, active ext4 project quota, inherited project ID 42042, fail-closed policy, broker status, and upload guard status have been verified. Filesystem feature activation is a separate maintenance operation and is not part of application rollout.
 
 ## Deploy and verify
 

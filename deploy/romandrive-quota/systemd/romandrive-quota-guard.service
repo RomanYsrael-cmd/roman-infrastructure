@@ -1,5 +1,5 @@
 [Unit]
-Description=RomanDrive downward-only ext4 project quota guard
+Description=RomanDrive storage and upload safety guard
 After=local-fs.target
 
 [Service]
@@ -7,6 +7,7 @@ Type=oneshot
 User=root
 Group=root
 ExecStart=/usr/bin/python3 -m romandrive_quota.guard
+ExecStartPost=/usr/bin/python3 -I /opt/roman-platform/bin/romandrive-network-guard.py
 Environment=PYTHONPATH=/opt/roman-drive/quota-broker
 Environment=PYTHONDONTWRITEBYTECODE=1
 UMask=0077
@@ -23,12 +24,13 @@ ProtectClock=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 RestrictNamespaces=true
-RestrictAddressFamilies=AF_UNIX
-CapabilityBoundingSet=CAP_SYS_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_ADMIN
 SystemCallArchitectures=native
 SystemCallFilter=@system-service quotactl
 SystemCallErrorNumber=EPERM
 ReadOnlyPaths=/srv/data /dev/disk/by-uuid
+InaccessiblePaths=/run/docker.sock
 ReadWritePaths=/var/lib/romandrive-quota
 StateDirectory=romandrive-quota
 StateDirectoryMode=0750

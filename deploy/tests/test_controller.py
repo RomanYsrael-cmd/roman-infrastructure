@@ -484,6 +484,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("--device-write-bps", args)
         self.assertIn("/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:10000000", args)
         self.assertIn("172.30.76.3", args)
+        self.assertIn("roman.platform.component=app", args)
         self.assertEqual(args[:2], ["docker", "create"])
         self.assertNotIn("--detach", args)
         self.assertNotIn("--publish", args)
@@ -573,7 +574,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         details = {
             "Name": f"/{name}",
             "Config": {"Image": image, "User": "33:33", "Labels": {
-                "roman.platform.app": "romandrive", "io.roman.deployment.caller-revision": commit,
+                "roman.platform.app": "romandrive", "roman.platform.profile": "stateful-web",
+                "roman.platform.component": "app", "io.roman.deployment.caller-revision": commit,
             }},
             "HostConfig": {"ReadonlyRootfs": True, "NetworkMode": runtime["network"],
                 "RestartPolicy": {"Name": "unless-stopped"}, "Memory": 256 * 1024**2,
@@ -581,7 +583,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                 "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {}},
             "Mounts": [{"Source": source, "Destination": destination, "RW": rw} for source, destination, rw in mounts],
             "NetworkSettings": {"Networks": {
-                runtime["network"]: {"IPAddress": runtime["app_ip"]},
+                runtime["network"]: {"IPAddress": runtime["app_ip"], "MacAddress": runtime["upload_guard_mac"]},
                 runtime["database_network"]: {"IPAddress": runtime["app_database_ip"]},
             }},
         }
@@ -643,6 +645,62 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertNotIn("--publish", args)
         self.assertFalse(any("docker.sock" in value or "postgres" in value or "config_root" in value for value in args))
 
+    def test_upload_guard_preflight_requires_root_owned_source_and_enabled_active_timer(self):
+        path = Path("C:/fixed/romandrive-network-guard.py")
+        safe_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o750, st_uid=0)
+        command_calls = []
+        def command(args, **kwargs):
+            command_calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with mock.patch.object(deploy, "ROMANDRIVE_UPLOAD_GUARD_SCRIPT", path), \
+             mock.patch.object(Path, "lstat", return_value=safe_file), \
+             mock.patch.object(Path, "resolve", return_value=path), \
+             mock.patch.object(deploy, "run_command", side_effect=command):
+            deploy._stateful_web_require_upload_guard()
+        self.assertEqual(
+            command_calls,
+            [
+                ["systemctl", "is-enabled", "--quiet", deploy.ROMANDRIVE_UPLOAD_GUARD_TIMER],
+                ["systemctl", "is-active", "--quiet", deploy.ROMANDRIVE_UPLOAD_GUARD_TIMER],
+            ],
+        )
+
+        unsafe_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o770, st_uid=0)
+        with mock.patch.object(deploy, "ROMANDRIVE_UPLOAD_GUARD_SCRIPT", path), \
+             mock.patch.object(Path, "lstat", return_value=unsafe_file), \
+             mock.patch.object(Path, "resolve", return_value=path):
+            with self.assertRaisesRegex(deploy.DeploymentError, "unsafe ownership"):
+                deploy._stateful_web_require_upload_guard()
+
+    def test_upload_guard_apply_starts_guard_and_verifies_the_live_qdisc(self):
+        path = Path("C:/fixed/romandrive-network-guard.py")
+        safe_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o750, st_uid=0)
+        calls = []
+        def command(args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with mock.patch.object(deploy, "ROMANDRIVE_UPLOAD_GUARD_SCRIPT", path), \
+             mock.patch.object(Path, "lstat", return_value=safe_file), \
+             mock.patch.object(Path, "resolve", return_value=path), \
+             mock.patch.object(deploy, "run_command", side_effect=command):
+            deploy._stateful_web_apply_upload_guard()
+        self.assertEqual(calls[2], ["systemctl", "start", deploy.ROMANDRIVE_UPLOAD_GUARD_SERVICE])
+        self.assertEqual(calls[3], ["/usr/bin/python3", "-I", str(path), "--check"])
+        calls.clear()
+
+        def missing_guard(args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 1 if args[-1] == "--check" else 0, "", "")
+
+        with mock.patch.object(deploy, "ROMANDRIVE_UPLOAD_GUARD_SCRIPT", path), \
+             mock.patch.object(Path, "lstat", return_value=safe_file), \
+             mock.patch.object(Path, "resolve", return_value=path), \
+             mock.patch.object(deploy, "run_command", side_effect=missing_guard):
+            with self.assertRaisesRegex(deploy.DeploymentError, "no verified upload bandwidth limit"):
+                deploy._stateful_web_apply_upload_guard()
+
     def test_romandrive_first_release_starts_fpm_before_web_sidecar_and_routes_only_to_web(self):
         app = self.app("romandrive")
         image = app["image_namespace"] + "@sha256:" + DIGEST
@@ -652,6 +710,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         )
         starts = []
         command_calls = []
+        timeline = []
 
         def command(args, **_kwargs):
             command_calls.append(args)
@@ -659,6 +718,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 1, "", "Error: No such object")
             if args[:2] == ["docker", "start"]:
                 starts.append(args[2])
+                timeline.append(f"start:{args[2]}")
             return subprocess.CompletedProcess(args, 0, "", "")
 
         with tempfile.TemporaryDirectory(prefix="romandrive-state-", dir="D:\\CodexTemp") as temp:
@@ -669,10 +729,14 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                     "require_stateful_web_storage", "_stateful_web_backup_preflight", "_verify_image",
                     "_service_network", "_ensure_stateful_web_database", "_stateful_web_attach_database_network",
                     "_wait_service_container", "verify_release_origin", "_stateful_web_set_maintenance",
+                    "_stateful_web_require_upload_guard",
                     "_wait_http", "_stateful_web_install_cron", "_stateful_web_readiness_headers",
                     "_append_audit", "_write_metrics",
                 ):
                     stack.enter_context(mock.patch.object(deploy, target))
+                stack.enter_context(mock.patch.object(
+                    deploy, "_stateful_web_apply_upload_guard", side_effect=lambda: timeline.append("guard"),
+                ))
                 stack.enter_context(mock.patch.object(
                     deploy, "registry_session", return_value=deploy.contextlib.nullcontext({}),
                 ))
@@ -694,6 +758,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
 
             web_name = deploy._stateful_web_web_container_name(app, SHA)
             self.assertEqual(starts, [deploy._service_container_name(app, SHA), web_name])
+            self.assertLess(timeline.index(f"start:{deploy._service_container_name(app, SHA)}"), timeline.index("guard"))
+            self.assertLess(timeline.index("guard"), timeline.index(f"start:{web_name}"))
             self.assertEqual(web_args.call_args.args, (app, image, SHA))
             self.assertIn("proxy_pass http://172.30.76.4:8080;", set_route.call_args.args[1])
             self.assertEqual(result["commit_sha"], SHA)
@@ -1061,7 +1127,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         app = self.app("romandrive")
         runtime = app["runtime"]
         specs = {
-            runtime["network"]: (runtime["network_subnet"], "172.30.76.1", True, {}),
+            runtime["network"]: (runtime["network_subnet"], "172.30.76.1", True,
+                                 {"com.docker.network.bridge.name": runtime["upload_guard_bridge"]}),
             runtime["database_network"]: (runtime["database_network_subnet"], "172.30.78.1", True, {}),
         }
         def inspect(args, **_kwargs):
@@ -1088,11 +1155,14 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         app = self.app("romandrive")
         runtime = app["runtime"]
         network_specs = [
-            (runtime["network"], runtime["network_subnet"], "172.30.76.1", True, False),
-            (runtime["database_network"], runtime["database_network_subnet"], "172.30.78.1", True, False),
+            (runtime["network"], runtime["network_subnet"], "172.30.76.1", True, False, runtime["upload_guard_bridge"]),
+            (runtime["database_network"], runtime["database_network_subnet"], "172.30.78.1", True, False, None),
         ]
         responses = []
-        for name, subnet, gateway, internal, no_masquerade in network_specs:
+        for name, subnet, gateway, internal, no_masquerade, bridge_name in network_specs:
+            options = {"com.docker.network.bridge.enable_ip_masquerade": "false"} if no_masquerade else {}
+            if bridge_name is not None:
+                options["com.docker.network.bridge.name"] = bridge_name
             responses.extend([
                 subprocess.CompletedProcess([], 1, "", f"Error: No such network: {name}"),
                 subprocess.CompletedProcess([], 0, "created-network-id", ""),
@@ -1100,7 +1170,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                     "Driver": "bridge", "Scope": "local", "Internal": internal,
                     "Labels": {"roman.platform.app": "romandrive", "roman.platform.managed-by": "roman-infrastructure"},
                     "IPAM": {"Config": [{"Subnet": subnet, "Gateway": gateway}]},
-                    "Options": {"com.docker.network.bridge.enable_ip_masquerade": "false"} if no_masquerade else {},
+                    "Options": options,
                 }), ""),
             ])
         with mock.patch.object(deploy, "run_command", side_effect=responses) as run:
@@ -1109,6 +1179,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertEqual(len(create_args), 2)
         self.assertIn("--internal", create_args[0])
         self.assertIn("172.30.76.0/24", create_args[0])
+        self.assertIn("com.docker.network.bridge.name=br-romandrive", create_args[0])
         self.assertIn("172.30.78.0/24", create_args[1])
 
     def test_romandrive_network_malformed_identity_fails_closed(self):

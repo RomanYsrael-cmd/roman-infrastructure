@@ -29,6 +29,7 @@
     provision_romandrive_alerts: false
     install_romandrive_quota_broker: false
     activate_romandrive_quota_broker: false
+    install_romandrive_network_guard: false
     tesda_tools_network_name: roman-platform-tesda-tools
     tesda_tools_network_subnet: 172.30.75.0/24
     tesda_tools_network_gateway: 172.30.75.1
@@ -79,8 +80,31 @@
       ansible.builtin.assert:
         that:
           - not (activate_romandrive_quota_broker | bool) or (install_romandrive_quota_broker | bool)
+          - not (activate_romandrive_quota_broker | bool) or (install_romandrive_network_guard | bool)
         fail_msg: RomanDrive quota broker activation requires the separately selected installation tasks.
       tags: [romandrive-quota]
+
+    - name: Verify the fixed RomanDrive upload guard source checksum
+      ansible.builtin.command:
+        argv:
+          - sha256sum
+          - --check
+          - "{{ platform_repo_root }}/deploy/romandrive_network_guard/SHA256SUMS"
+        chdir: "{{ platform_repo_root }}/deploy/romandrive_network_guard"
+      register: romandrive_network_guard_package_check
+      changed_when: false
+      when: install_romandrive_network_guard | bool
+      tags: [romandrive-network-guard, romandrive-quota]
+
+    - name: Install the fixed RomanDrive upload bandwidth guard
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive_network_guard/guard.py"
+        dest: /opt/roman-platform/bin/romandrive-network-guard.py
+        owner: root
+        group: root
+        mode: "0750"
+      when: install_romandrive_network_guard | bool
+      tags: [romandrive-network-guard, romandrive-quota]
 
     - name: Read the RomanDrive HDD mount identity before broker activation
       ansible.builtin.command:

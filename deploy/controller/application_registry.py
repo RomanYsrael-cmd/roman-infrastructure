@@ -602,6 +602,8 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or app.get("network_subnet") != "172.30.76.0/24"
             or runtime.get("network_subnet") != "172.30.76.0/24"
             or runtime.get("database_network_subnet") != "172.30.78.0/24"
+            or runtime.get("upload_guard_bridge") != "br-romandrive"
+            or runtime.get("upload_guard_mac") != "02:42:ac:1e:4c:03"
             or runtime.get("app_ip") != "172.30.76.3"
             or runtime.get("app_database_ip") != "172.30.78.3"
             or app_fpm_port != 9000

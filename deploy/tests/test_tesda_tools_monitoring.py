@@ -71,6 +71,7 @@ tesda_tools_job_failures_recent 0
         self.assertTrue({
             "romandrive-collector-missing",
             "romandrive-application-down",
+            "romandrive-upload-bandwidth-guard-inactive",
             "romandrive-quota-broker-down",
             "romandrive-quota-inactive",
             "romandrive-write-admission-blocked",
@@ -82,6 +83,10 @@ tesda_tools_job_failures_recent 0
             "romandrive-quota-usage-95-percent",
         }.issubset(romandrive))
         self.assertEqual(romandrive["romandrive-hdd-headroom-critical"]["spec"]["for"], "0s")
+        self.assertIn(
+            "romandrive_upload_bandwidth_guard_active == 0",
+            romandrive["romandrive-upload-bandwidth-guard-inactive"]["spec"]["expressions"]["A"]["model"]["expr"],
+        )
         self.assertEqual(romandrive["romandrive-collector-missing"]["spec"]["noDataState"], "Alerting")
         self.assertNotIn("romandrive-quota-broker-down", {item["metadata"]["name"] for item in desired_rules("roman-platform-alerts")})
 
@@ -90,5 +95,6 @@ tesda_tools_job_failures_recent 0
         self.assertEqual(dashboard["uid"], alert_provisioner.ROMANDRIVE_DASHBOARD_UID)
         expressions = [target["expr"] for panel in dashboard["panels"] for target in panel["targets"]]
         self.assertIn("romandrive_project_usage_bytes", "\n".join(expressions))
+        self.assertIn("romandrive_upload_bandwidth_guard_active", "\n".join(expressions))
         self.assertIn('mountpoint="/srv/data"', "\n".join(expressions))
         self.assertFalse(any("filename" in expression or "device_id" in expression for expression in expressions))

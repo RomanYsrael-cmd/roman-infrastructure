@@ -484,6 +484,16 @@ def desired_romandrive_rules(folder_uid: str) -> list[dict[str, Any]]:
             no_data_state="Alerting",
         ),
         _rule_resource(
+            name="romandrive-upload-bandwidth-guard-inactive",
+            title="RomanDrive Upload Bandwidth Guard Inactive",
+            folder_uid=folder_uid,
+            query="(romandrive_application_up == 1) and (romandrive_upload_bandwidth_guard_active == 0)",
+            summary="RomanDrive is accepting uploads without its host bandwidth guard",
+            description="The fixed 32 Mbit/s RomanDrive FPM upload qdisc is missing or could not be verified on its private host veth.",
+            component="romandrive",
+            for_duration="30s",
+        ),
+        _rule_resource(
             name="romandrive-quota-broker-down",
             title="RomanDrive Quota Broker Unavailable",
             folder_uid=folder_uid,
@@ -782,6 +792,7 @@ def desired_production_dashboard() -> dict[str, Any]:
 def desired_romandrive_dashboard() -> dict[str, Any]:
     panels = [
         ("Private application health", "romandrive_application_up", "short"),
+        ("Upload bandwidth guard active", "romandrive_upload_bandwidth_guard_active", "short"),
         ("Quota broker health", "romandrive_quota_broker_up", "short"),
         ("Project quota active", "romandrive_project_quota_active", "short"),
         ("HDD available space", 'node_filesystem_avail_bytes{mountpoint="/srv/data",fstype="ext4"}', "bytes"),

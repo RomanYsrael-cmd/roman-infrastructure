@@ -7,6 +7,8 @@ import json
 import os
 import re
 import socket
+import stat
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -21,6 +23,7 @@ EXPECTED_PROJECT_ID = 42042
 EXPECTED_HEADROOM_BYTES = 100_000_000_000
 APPLICATION_HEALTH_URL = "http://127.0.0.1:18110/status.php"
 TRUSTED_DOMAIN_FILE = Path("/etc/roman-platform/romandrive/runtime.env")
+UPLOAD_GUARD_SCRIPT = Path("/opt/roman-platform/bin/romandrive-network-guard.py")
 TRUSTED_DOMAIN_PATTERN = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
 )
@@ -116,10 +119,42 @@ def probe_application(
         return False
 
 
-def render_metrics(status: dict[str, Any] | None, application_up: bool) -> str:
+def probe_upload_guard(
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    script: Path = UPLOAD_GUARD_SCRIPT,
+) -> bool:
+    try:
+        info = script.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != 0
+            or stat.S_IMODE(info.st_mode) & 0o022
+            or script.resolve(strict=True) != script
+        ):
+            return False
+        result = runner(
+            ["/usr/bin/python3", "-I", str(script), "--check"],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError, RuntimeError):
+        return False
+
+
+def render_metrics(
+    status: dict[str, Any] | None,
+    application_up: bool,
+    upload_guard_active: bool = False,
+) -> str:
     values: dict[str, int] = {
         "romandrive_collector_up": 1,
         "romandrive_application_up": int(application_up),
+        "romandrive_upload_bandwidth_guard_active": int(upload_guard_active),
         "romandrive_quota_broker_up": int(status is not None),
         "romandrive_project_quota_active": int(status is not None and status["project_quota_active"] is True),
         "romandrive_mount_verified": int(status is not None and status["mount_verified"] is True),
@@ -174,6 +209,7 @@ def write_metrics(payload: str, output: Path = OUTPUT) -> None:
 def collect_metrics(
     broker_reader: Callable[[], dict[str, Any]] = query_broker,
     app_probe: Callable[[], bool] = probe_application,
+    upload_guard_probe: Callable[[], bool] = probe_upload_guard,
 ) -> str:
     try:
         status = broker_reader()
@@ -181,7 +217,7 @@ def collect_metrics(
         status = None
     if status is not None and not valid_status(status):
         status = None
-    return render_metrics(status, app_probe())
+    return render_metrics(status, app_probe(), upload_guard_probe())
 
 
 def main() -> int:

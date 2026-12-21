@@ -3,8 +3,11 @@ from __future__ import annotations
 import tempfile
 import unittest
 import os
+import stat
 from contextlib import AbstractContextManager
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from deploy.monitoring import collect_romandrive as collector
 
@@ -46,6 +49,36 @@ class RomanDriveMonitoringTests(unittest.TestCase):
         self.assertIn("MemoryMax=24M", unit)
         self.assertIn("CPUQuota=2%", unit)
         self.assertIn("TasksMax=8", unit)
+        self.assertIn("RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK", unit)
+
+    def test_upload_guard_probe_uses_only_the_fixed_root_owned_checker(self):
+        script = Path("C:/fixed/romandrive-network-guard.py")
+        info = SimpleNamespace(st_mode=stat.S_IFREG | 0o750, st_uid=0)
+        captured = {}
+
+        def runner(argv, **kwargs):
+            captured["argv"] = argv
+            captured["kwargs"] = kwargs
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(Path, "lstat", return_value=info), \
+             mock.patch.object(Path, "resolve", return_value=script):
+            self.assertTrue(collector.probe_upload_guard(runner, script))
+        self.assertEqual(captured["argv"], ["/usr/bin/python3", "-I", str(script), "--check"])
+        self.assertEqual(captured["kwargs"]["timeout"], 3)
+
+    def test_upload_guard_probe_fails_closed_for_untrusted_file_or_missing_qdisc(self):
+        script = Path("C:/fixed/romandrive-network-guard.py")
+        writable = SimpleNamespace(st_mode=stat.S_IFREG | 0o770, st_uid=0)
+        with mock.patch.object(Path, "lstat", return_value=writable), \
+             mock.patch.object(Path, "resolve", return_value=script):
+            self.assertFalse(collector.probe_upload_guard(lambda *args, **kwargs: None, script))
+        safe = SimpleNamespace(st_mode=stat.S_IFREG | 0o750, st_uid=0)
+        with mock.patch.object(Path, "lstat", return_value=safe), \
+             mock.patch.object(Path, "resolve", return_value=script):
+            self.assertFalse(
+                collector.probe_upload_guard(lambda *args, **kwargs: SimpleNamespace(returncode=1), script)
+            )
 
     def test_private_health_probe_uses_only_the_fixed_trusted_host_and_local_forwarding(self):
         captured = {}
@@ -120,11 +153,14 @@ class RomanDriveMonitoringTests(unittest.TestCase):
         self.assertIn("romandrive_writes_blocked 1", payload)
         self.assertIn("romandrive_effective_quota_known 0", payload)
         self.assertIn("romandrive_application_up 1", payload)
+        self.assertIn("romandrive_upload_bandwidth_guard_active 0", payload)
 
     def test_metrics_exclude_unapproved_broker_payload_and_personal_labels(self):
         payload = collector.render_metrics(status_fixture(), application_up=False)
         self.assertIn("romandrive_filesystem_available_bytes 971805298688", payload)
         self.assertIn("romandrive_application_up 0", payload)
+        active_payload = collector.render_metrics(status_fixture(), application_up=True, upload_guard_active=True)
+        self.assertIn("romandrive_upload_bandwidth_guard_active 1", active_payload)
         self.assertNotIn("personal", payload)
         self.assertNotIn("filename", payload)
         self.assertNotIn("{", payload)

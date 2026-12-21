@@ -111,14 +111,16 @@ class RomanDriveQuotaProvisioningTests(unittest.TestCase):
                 "NoNewPrivileges=true",
                 "ProtectSystem=strict",
                 "ProtectHome=true",
-                "CapabilityBoundingSet=CAP_SYS_ADMIN",
-                "RestrictAddressFamilies=AF_UNIX",
                 "SystemCallErrorNumber=EPERM",
             ):
                 with self.subTest(required=required):
                     self.assertIn(required, unit)
-            self.assertNotIn("docker.sock", unit)
             self.assertNotIn("/var/run/docker", unit)
+        self.assertIn("CapabilityBoundingSet=CAP_SYS_ADMIN", service)
+        self.assertIn("RestrictAddressFamilies=AF_UNIX", service)
+        self.assertIn("CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_ADMIN", guard)
+        self.assertIn("RestrictAddressFamilies=AF_UNIX AF_NETLINK", guard)
+        self.assertIn("InaccessiblePaths=/run/docker.sock", guard)
         self.assertIn("ListenStream=/run/roman-platform/romandrive-quota/broker.sock", socket)
         self.assertIn("SocketGroup=romandrive-broker", socket)
         self.assertIn("SocketMode=0660", socket)

@@ -1,10 +1,10 @@
 [Unit]
-Description=Periodically reconcile RomanDrive's project quota against HDD headroom
+Description=Reconcile RomanDrive project quota and upload guard
 
 [Timer]
 OnBootSec=15s
-OnUnitActiveSec=15s
-AccuracySec=5s
+OnUnitActiveSec=5s
+AccuracySec=1s
 Unit=romandrive-quota-guard.service
 
 [Install]
