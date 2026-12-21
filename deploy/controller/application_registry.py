@@ -588,7 +588,8 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
         html_root = runtime.get("html_root") if isinstance(runtime, dict) else None
         html_container_path = runtime.get("html_container_path") if isinstance(runtime, dict) else None
         config_root = runtime.get("config_root") if isinstance(runtime, dict) else None
-        app_http_port = runtime.get("app_http_port") if isinstance(runtime, dict) else None
+        app_fpm_port = runtime.get("app_fpm_port") if isinstance(runtime, dict) else None
+        web_http_port = runtime.get("web_http_port") if isinstance(runtime, dict) else None
         nginx_site = app.get("nginx_site")
         if (
             app_id != "romandrive"
@@ -603,11 +604,17 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or runtime.get("database_network_subnet") != "172.30.78.0/24"
             or runtime.get("app_ip") != "172.30.76.3"
             or runtime.get("app_database_ip") != "172.30.78.3"
-            or app_http_port != 8080
-            or isinstance(app_http_port, bool)
+            or app_fpm_port != 9000
+            or isinstance(app_fpm_port, bool)
+            or runtime.get("web_ip") != "172.30.76.4"
+            or web_http_port != 8080
+            or isinstance(web_http_port, bool)
+            or runtime.get("web_resources") != {"cpu_cores": 0.05, "memory_mb": 48, "pids_limit": 12}
             or runtime.get("backup_adapter") != "external-encrypted-restic"
             or mount != "/srv/data/romandrive"
             or runtime.get("storage_container_path") != "/var/lib/romandrive"
+            or runtime.get("nginx_body_root") != "/srv/data/romandrive/work/nginx-body"
+            or runtime.get("nginx_body_container_path") != "/var/lib/romandrive/work/nginx-body"
             or html_root != "/srv/apps/romandrive/html"
             or html_container_path != "/var/www/html"
             or config_root != "/srv/apps/romandrive/config"
@@ -623,6 +630,7 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or runtime.get("quota_broker_socket") != "/run/roman-platform/romandrive-quota/broker.sock"
             or runtime.get("quota_broker_container_path") != "/run/romandrive-quota/broker.sock"
             or runtime.get("quota_broker_gid") != 42042
+            or app.get("state_file") != "/srv/apps/romandrive/state/romandrive.json"
             or app.get("required_mounts") != ["/srv/apps", "/srv/databases", "/srv/data"]
             or app.get("container_publish") is not False
             or not isinstance(runtime.get("uid"), int)
@@ -647,7 +655,8 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or not 10 <= app["readiness_timeout_seconds"] <= 900
         ):
             raise RegistryError("stateful-web requires RomanDrive's fixed, isolated storage, broker, route, and backup policy")
-        _port(app_http_port, "stateful-web private container HTTP port")
+        _port(app_fpm_port, "stateful-web private FPM port")
+        _port(web_http_port, "stateful-web private web port")
         try:
             network = ipaddress.ip_network(app.get("network_subnet"), strict=True)
         except (ValueError, TypeError) as exc:
@@ -712,10 +721,10 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
                 raise RegistryError("stateful-web networks require exact private /24 subnets") from exc
             if not isinstance(subnet_candidate, ipaddress.IPv4Network) or not subnet_candidate.is_private or subnet_candidate.prefixlen != 24:
                 raise RegistryError("stateful-web networks require exact private /24 subnets")
-        component_resources = [runtime["container_resources"], runtime["cron_resources"], database["resources"]]
-        aggregate_memory = sum(value["memory_mb"] for value in component_resources) + 48 + 24
-        aggregate_cpu = sum(value["cpu_cores"] for value in component_resources) + 0.05 + 0.02
-        aggregate_pids = sum(value["pids_limit"] for value in component_resources) + 12 + 4
+        component_resources = [runtime["container_resources"], runtime["cron_resources"], database["resources"], runtime["web_resources"]]
+        aggregate_memory = sum(value["memory_mb"] for value in component_resources) + 24
+        aggregate_cpu = sum(value["cpu_cores"] for value in component_resources) + 0.02
+        aggregate_pids = sum(value["pids_limit"] for value in component_resources) + 4
         if aggregate_memory > app["resources"]["memory_mb"] or aggregate_cpu > app["resources"]["cpu_cores"] or aggregate_pids > app["resources"]["pids_limit"]:
             raise RegistryError("stateful-web component caps exceed the RomanDrive aggregate resource envelope")
     elif profile in {"stateful-service", "game-server"}:

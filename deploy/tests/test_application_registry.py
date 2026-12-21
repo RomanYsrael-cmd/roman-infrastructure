@@ -38,7 +38,10 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["runtime"]["storage_read_bps"], 20000000)
         self.assertEqual(app["runtime"]["storage_write_bps"], 10000000)
         self.assertEqual(app["runtime"]["project_id"], 42042)
-        self.assertEqual(app["runtime"]["app_http_port"], 8080)
+        self.assertEqual(app["runtime"]["app_fpm_port"], 9000)
+        self.assertEqual(app["runtime"]["web_http_port"], 8080)
+        self.assertEqual(app["runtime"]["web_ip"], "172.30.76.4")
+        self.assertEqual(app["runtime"]["nginx_body_root"], "/srv/data/romandrive/work/nginx-body")
         self.assertEqual(app["runtime"]["app_ip"], "172.30.76.3")
         self.assertEqual(app["database"]["network"], "roman-platform-romandrive-database")
 
@@ -51,7 +54,10 @@ class ApplicationRegistryTests(unittest.TestCase):
             ("unbounded storage rate", lambda item: item["runtime"].update(storage_write_bps=100000001)),
             ("wrong project", lambda item: item["runtime"].update(project_id=42043)),
             ("arbitrary broker socket", lambda item: item["runtime"].update(quota_broker_socket="/run/docker.sock")),
-            ("wrong app listener", lambda item: item["runtime"].update(app_http_port=18100)),
+            ("wrong app FPM listener", lambda item: item["runtime"].update(app_fpm_port=18100)),
+            ("wrong web address", lambda item: item["runtime"].update(web_ip="172.30.76.9")),
+            ("wrong web resource limit", lambda item: item["runtime"]["web_resources"].update(memory_mb=512)),
+            ("wrong Nginx temp root", lambda item: item["runtime"].update(nginx_body_root="/srv/data/other")),
             ("wrong app address", lambda item: item["runtime"].update(app_ip="172.30.76.1")),
             ("alternate Docker subnet", lambda item: item.update(network_subnet="172.30.77.0/24")),
             ("database network collision", lambda item: item["runtime"].update(database_network="roman-platform-other")),

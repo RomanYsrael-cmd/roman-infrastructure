@@ -568,6 +568,7 @@
         "/srv/databases",
         "/srv/data"
       ],
+      "state_file": "/srv/apps/romandrive/state/romandrive.json",
       "runtime": {
         "health": "docker-healthcheck",
         "network": "roman-platform-romandrive",
@@ -575,10 +576,19 @@
         "network_subnet": "172.30.76.0/24",
         "database_network_subnet": "172.30.78.0/24",
         "app_ip": "172.30.76.3",
+        "app_fpm_port": 9000,
         "app_database_ip": "172.30.78.3",
-        "app_http_port": 8080,
+        "web_ip": "172.30.76.4",
+        "web_http_port": 8080,
+        "web_resources": {
+          "cpu_cores": 0.05,
+          "memory_mb": 48,
+          "pids_limit": 12
+        },
         "storage_root": "/srv/data/romandrive",
         "storage_container_path": "/var/lib/romandrive",
+        "nginx_body_root": "/srv/data/romandrive/work/nginx-body",
+        "nginx_body_container_path": "/var/lib/romandrive/work/nginx-body",
         "html_root": "/srv/apps/romandrive/html",
         "html_container_path": "/var/www/html",
         "config_root": "/srv/apps/romandrive/config",
