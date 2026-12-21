@@ -537,7 +537,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
 
     def test_romandrive_route_targets_internal_app_ip_and_disables_request_buffering(self):
         route = deploy._route_content(self.app("romandrive"), 8080)
-        self.assertIn("proxy_pass http://172.30.76.3:8080;", route)
+        self.assertIn("proxy_pass http://172.30.76.4:8080;", route)
         self.assertIn("proxy_request_buffering off;", route)
         self.assertIn("proxy_read_timeout 3600s;", route)
         self.assertIn("proxy_set_header X-Forwarded-For $http_x_forwarded_for;", route)
@@ -559,7 +559,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         commit = "a" * 40
         image = app["image_namespace"] + "@sha256:" + DIGEST
         name = deploy._service_container_name(app, commit)
-        release = {"commit_sha": commit, "image": image, "container": name}
+        web_name = deploy._stateful_web_web_container_name(app, commit)
+        release = {"commit_sha": commit, "image": image, "container": name, "web_container": web_name}
         mounts = [
             (runtime["storage_root"], runtime["storage_container_path"], True),
             (runtime["html_root"], runtime["html_container_path"], True),
@@ -586,16 +587,117 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         }
         def inspect(value):
             return subprocess.CompletedProcess([], 0, json.dumps(value), "")
-        with mock.patch.object(deploy, "run_command", return_value=inspect(details)):
+        web_details = {
+            "Name": f"/{web_name}",
+            "Config": {"Image": image, "User": "33:33", "Entrypoint": ["/usr/sbin/nginx"], "Cmd": ["-g", "daemon off;"],
+                "Labels": {"roman.platform.app": "romandrive", "roman.platform.profile": "stateful-web",
+                    "roman.platform.component": "nginx", "io.roman.deployment.caller-revision": commit},
+                "Healthcheck": {"Test": ["CMD-SHELL", "php /usr/local/bin/romandrive-nginx-healthcheck.php"]}},
+            "HostConfig": {"ReadonlyRootfs": True, "NetworkMode": runtime["network"],
+                "RestartPolicy": {"Name": "unless-stopped"}, "Memory": 48 * 1024**2,
+                "NanoCpus": 50_000_000, "PidsLimit": 12, "CapDrop": ["ALL"],
+                "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {}},
+            "Mounts": [
+                {"Source": runtime["html_root"], "Destination": runtime["html_container_path"], "RW": False},
+                {"Source": runtime["nginx_body_root"], "Destination": runtime["nginx_body_container_path"], "RW": True},
+            ],
+            "NetworkSettings": {"Networks": {runtime["network"]: {"IPAddress": runtime["web_ip"]}}},
+        }
+        inspect_results = [inspect(details), inspect(web_details)]
+        with mock.patch.object(deploy, "run_command", side_effect=inspect_results):
             self.assertTrue(deploy._service_container_available(app, release))
         exposed = copy.deepcopy(details)
         exposed["HostConfig"]["PortBindings"] = {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18110"}]}
-        with mock.patch.object(deploy, "run_command", return_value=inspect(exposed)):
+        with mock.patch.object(deploy, "run_command", side_effect=[inspect(exposed), inspect(web_details)]):
             self.assertFalse(deploy._service_container_available(app, release))
         extra_network = copy.deepcopy(details)
         extra_network["NetworkSettings"]["Networks"]["bridge"] = {"IPAddress": "172.17.0.9"}
-        with mock.patch.object(deploy, "run_command", return_value=inspect(extra_network)):
+        with mock.patch.object(deploy, "run_command", side_effect=[inspect(extra_network), inspect(web_details)]):
             self.assertFalse(deploy._service_container_available(app, release))
+
+    def test_romandrive_web_sidecar_is_readonly_bounded_and_gets_only_quota_backed_request_temp(self):
+        app = self.app("romandrive")
+        image = app["image_namespace"] + "@sha256:" + DIGEST
+        with mock.patch.object(deploy, "_stateful_web_prepare_nginx_body", return_value=Path("/srv/data/romandrive/work/nginx-body")), \
+             mock.patch.object(Path, "is_dir", return_value=True), \
+             mock.patch.object(Path, "resolve", return_value=Path("/srv/apps/romandrive/html")):
+            args = deploy._stateful_web_web_container_args(app, image, SHA)
+        self.assertEqual(args[:2], ["docker", "create"])
+        self.assertIn("--entrypoint", args)
+        self.assertIn("/usr/sbin/nginx", args)
+        self.assertIn("--read-only", args)
+        self.assertIn("/var/lib/nginx:rw,nosuid,nodev,noexec,size=16m,uid=33,gid=33", args)
+        self.assertIn("--user", args)
+        self.assertIn("33:33", args)
+        self.assertIn("--memory", args)
+        self.assertIn("48m", args)
+        self.assertIn("--cpus", args)
+        self.assertIn("0.05", args)
+        self.assertIn("--pids-limit", args)
+        self.assertIn("12", args)
+        self.assertIn("172.30.76.4", args)
+        self.assertIn("type=bind,src=/srv/apps/romandrive/html,dst=/var/www/html,readonly", args)
+        self.assertIn("type=bind,src=/srv/data/romandrive/work/nginx-body,dst=/var/lib/romandrive/work/nginx-body", args)
+        self.assertIn("php /usr/local/bin/romandrive-nginx-healthcheck.php", args)
+        self.assertNotIn("--publish", args)
+        self.assertFalse(any("docker.sock" in value or "postgres" in value or "config_root" in value for value in args))
+
+    def test_romandrive_first_release_starts_fpm_before_web_sidecar_and_routes_only_to_web(self):
+        app = self.app("romandrive")
+        image = app["image_namespace"] + "@sha256:" + DIGEST
+        value = request(
+            operation="deploy-service", app_id="romandrive", image=image, commit_sha=SHA,
+            platform_sha=WORKFLOW_SHA,
+        )
+        starts = []
+        command_calls = []
+
+        def command(args, **_kwargs):
+            command_calls.append(args)
+            if args[:2] == ["docker", "inspect"]:
+                return subprocess.CompletedProcess(args, 1, "", "Error: No such object")
+            if args[:2] == ["docker", "start"]:
+                starts.append(args[2])
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with tempfile.TemporaryDirectory(prefix="romandrive-state-", dir="D:\\CodexTemp") as temp:
+            app["state_file"] = str(Path(temp) / "state" / "romandrive.json")
+            with deploy.contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(deploy, "run_command", side_effect=command))
+                for target in (
+                    "require_stateful_web_storage", "_stateful_web_backup_preflight", "_verify_image",
+                    "_service_network", "_ensure_stateful_web_database", "_stateful_web_attach_database_network",
+                    "_wait_service_container", "verify_release_origin", "_stateful_web_set_maintenance",
+                    "_wait_http", "_stateful_web_install_cron", "_stateful_web_readiness_headers",
+                    "_append_audit", "_write_metrics",
+                ):
+                    stack.enter_context(mock.patch.object(deploy, target))
+                stack.enter_context(mock.patch.object(
+                    deploy, "registry_session", return_value=deploy.contextlib.nullcontext({}),
+                ))
+                stack.enter_context(mock.patch.object(
+                    deploy, "_service_container_args", return_value=["docker", "create", "fpm"],
+                ))
+                web_args = stack.enter_context(mock.patch.object(
+                    deploy, "_stateful_web_web_container_args", return_value=["docker", "create", "web"],
+                ))
+                stack.enter_context(mock.patch.object(deploy, "_service_container_available", return_value=True))
+                stack.enter_context(mock.patch.object(deploy, "_stateful_web_initialize_route", return_value="return 503;\\n"))
+                stack.enter_context(mock.patch.object(deploy, "_stateful_web_route_to_maintenance", return_value="return 503;\\n"))
+                stack.enter_context(mock.patch.object(
+                    deploy, "_stateful_web_pause_cron",
+                    return_value={"service": None, "timer": None, "active": False, "enabled": False},
+                ))
+                set_route = stack.enter_context(mock.patch.object(deploy, "_set_stateful_web_route"))
+                result = deploy._deploy_service(value, app)
+
+            web_name = deploy._stateful_web_web_container_name(app, SHA)
+            self.assertEqual(starts, [deploy._service_container_name(app, SHA), web_name])
+            self.assertEqual(web_args.call_args.args, (app, image, SHA))
+            self.assertIn("proxy_pass http://172.30.76.4:8080;", set_route.call_args.args[1])
+            self.assertEqual(result["commit_sha"], SHA)
+            release_state = json.loads(Path(app["state_file"]).read_text(encoding="utf-8"))
+            self.assertEqual(release_state["active"]["web_container"], web_name)
 
     def test_romandrive_database_container_is_pinned_bounded_and_unpublished(self):
         app = self.app("romandrive")
