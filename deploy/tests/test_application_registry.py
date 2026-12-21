@@ -54,7 +54,7 @@ class ApplicationRegistryTests(unittest.TestCase):
             runtime["cron_resources"],
             app["database"]["resources"],
         ]
-        self.assertEqual(sum(item["memory_mb"] for item in components) + 32 + 24 + 32, 512)
+        self.assertEqual(sum(item["memory_mb"] for item in components) + 32 + 24 + 24, 512)
         self.assertEqual(sum(item["cpu_cores"] for item in components) + 0.03 + 0.02 + 0.02, 0.5)
         self.assertEqual(sum(item["pids_limit"] for item in components) + 8 + 4 + 8, 112)
 
@@ -107,8 +107,8 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["nginx_site"]["listen_port"], 18111)
         self.assertEqual(app["runtime"]["storage_root"], "/srv/data/romandrive")
         self.assertEqual(app["runtime"]["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
-        self.assertEqual(app["runtime"]["container_resources"]["memory_mb"], 200)
-        self.assertEqual(app["runtime"]["cron_resources"]["memory_mb"], 96)
+        self.assertEqual(app["runtime"]["container_resources"]["memory_mb"], 256)
+        self.assertEqual(app["runtime"]["cron_resources"]["memory_mb"], 64)
         self.assertNotIn("automatic_release_operation", app)
         validate_registry(self.platform)
 

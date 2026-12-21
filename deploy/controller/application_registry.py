@@ -697,14 +697,14 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or database.get("secret_gid") != 42043
             or isinstance(database.get("backup_secret_gid"), bool)
             or database.get("backup_secret_gid") != 42044
-            or database.get("resources") != {"cpu_cores": 0.08, "memory_mb": 80, "pids_limit": 24}
+            or database.get("resources") != {"cpu_cores": 0.08, "memory_mb": 64, "pids_limit": 24}
             or runtime.get("secret_gid") != 42043
             or isinstance(runtime.get("secret_gid"), bool)
             or runtime.get("app_db_password_file") != database.get("app_password_file")
             or runtime.get("nextcloud_admin_user_file") != "/etc/roman-platform/romandrive/nextcloud-admin-user"
             or runtime.get("nextcloud_admin_password_file") != "/etc/roman-platform/romandrive/nextcloud-admin-password"
-            or runtime.get("container_resources") != {"cpu_cores": 0.25, "memory_mb": 200, "pids_limit": 40}
-            or runtime.get("cron_resources") != {"cpu_cores": 0.05, "memory_mb": 96, "pids_limit": 16}
+            or runtime.get("container_resources") != {"cpu_cores": 0.25, "memory_mb": 256, "pids_limit": 40}
+            or runtime.get("cron_resources") != {"cpu_cores": 0.05, "memory_mb": 64, "pids_limit": 16}
             or app.get("resources") != {"cpu_cores": 0.5, "memory_mb": 512, "pids_limit": 128}
             or not isinstance(app.get("secret_refs"), list)
             or not {
@@ -724,7 +724,7 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
         component_resources = [runtime["container_resources"], runtime["cron_resources"], database["resources"], runtime["web_resources"]]
         # Include the root broker, downward-only guard, and privacy-safe metrics
         # collector in the owner-specified aggregate RomanDrive resource cap.
-        aggregate_memory = sum(value["memory_mb"] for value in component_resources) + 32 + 24 + 32
+        aggregate_memory = sum(value["memory_mb"] for value in component_resources) + 32 + 24 + 24
         aggregate_cpu = sum(value["cpu_cores"] for value in component_resources) + 0.03 + 0.02 + 0.02
         aggregate_pids = sum(value["pids_limit"] for value in component_resources) + 8 + 4 + 8
         if aggregate_memory > app["resources"]["memory_mb"] or aggregate_cpu > app["resources"]["cpu_cores"] or aggregate_pids > app["resources"]["pids_limit"]:

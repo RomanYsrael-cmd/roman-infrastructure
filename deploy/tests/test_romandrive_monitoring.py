@@ -43,7 +43,7 @@ class RomanDriveMonitoringTests(unittest.TestCase):
             / "systemd"
             / "romandrive-metrics.service"
         ).read_text(encoding="utf-8")
-        self.assertIn("MemoryMax=32M", unit)
+        self.assertIn("MemoryMax=24M", unit)
         self.assertIn("CPUQuota=2%", unit)
         self.assertIn("TasksMax=8", unit)
 
