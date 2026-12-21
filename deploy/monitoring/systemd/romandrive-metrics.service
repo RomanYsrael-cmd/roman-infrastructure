@@ -19,5 +19,6 @@ RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET
 CapabilityBoundingSet=
 MemoryMax=32M
-CPUQuota=5%
+CPUQuota=2%
+TasksMax=8
 ReadWritePaths=/srv/apps/monitoring/textfile_collector

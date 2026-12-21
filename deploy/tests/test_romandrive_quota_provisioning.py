@@ -122,6 +122,12 @@ class RomanDriveQuotaProvisioningTests(unittest.TestCase):
         self.assertIn("ListenStream=/run/roman-platform/romandrive-quota/broker.sock", socket)
         self.assertIn("SocketGroup=romandrive-broker", socket)
         self.assertIn("SocketMode=0660", socket)
+        self.assertIn("MemoryMax=32M", service)
+        self.assertIn("CPUQuota=3%", service)
+        self.assertIn("TasksMax=8", service)
+        self.assertIn("MemoryMax=24M", guard)
+        self.assertIn("CPUQuota=2%", guard)
+        self.assertIn("TasksMax=4", guard)
 
     def test_installed_source_matches_the_recorded_revision_and_checksum_manifest(self):
         revision = (BROKER / "SOURCE_REVISION").read_text(encoding="ascii").strip()

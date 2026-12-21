@@ -703,7 +703,7 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or runtime.get("app_db_password_file") != database.get("app_password_file")
             or runtime.get("nextcloud_admin_user_file") != "/etc/roman-platform/romandrive/nextcloud-admin-user"
             or runtime.get("nextcloud_admin_password_file") != "/etc/roman-platform/romandrive/nextcloud-admin-password"
-            or runtime.get("container_resources") != {"cpu_cores": 0.28, "memory_mb": 264, "pids_limit": 40}
+            or runtime.get("container_resources") != {"cpu_cores": 0.25, "memory_mb": 200, "pids_limit": 40}
             or runtime.get("cron_resources") != {"cpu_cores": 0.05, "memory_mb": 96, "pids_limit": 16}
             or app.get("resources") != {"cpu_cores": 0.5, "memory_mb": 512, "pids_limit": 128}
             or not isinstance(app.get("secret_refs"), list)
@@ -722,9 +722,11 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             if not isinstance(subnet_candidate, ipaddress.IPv4Network) or not subnet_candidate.is_private or subnet_candidate.prefixlen != 24:
                 raise RegistryError("stateful-web networks require exact private /24 subnets")
         component_resources = [runtime["container_resources"], runtime["cron_resources"], database["resources"], runtime["web_resources"]]
-        aggregate_memory = sum(value["memory_mb"] for value in component_resources) + 24
-        aggregate_cpu = sum(value["cpu_cores"] for value in component_resources) + 0.02
-        aggregate_pids = sum(value["pids_limit"] for value in component_resources) + 4
+        # Include the root broker, downward-only guard, and privacy-safe metrics
+        # collector in the owner-specified aggregate RomanDrive resource cap.
+        aggregate_memory = sum(value["memory_mb"] for value in component_resources) + 32 + 24 + 32
+        aggregate_cpu = sum(value["cpu_cores"] for value in component_resources) + 0.03 + 0.02 + 0.02
+        aggregate_pids = sum(value["pids_limit"] for value in component_resources) + 8 + 4 + 8
         if aggregate_memory > app["resources"]["memory_mb"] or aggregate_cpu > app["resources"]["cpu_cores"] or aggregate_pids > app["resources"]["pids_limit"]:
             raise RegistryError("stateful-web component caps exceed the RomanDrive aggregate resource envelope")
     elif profile in {"stateful-service", "game-server"}:

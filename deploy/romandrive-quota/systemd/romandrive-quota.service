@@ -35,9 +35,9 @@ ReadOnlyPaths=/srv/data /dev/disk/by-uuid
 ReadWritePaths=/var/lib/romandrive-quota
 Restart=on-failure
 RestartSec=2s
-TasksMax=12
-MemoryMax=48M
-CPUQuota=5%
+TasksMax=8
+MemoryMax=32M
+CPUQuota=3%
 
 [Install]
 WantedBy=multi-user.target

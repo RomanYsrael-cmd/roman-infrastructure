@@ -36,6 +36,17 @@ def status_fixture() -> dict:
 
 
 class RomanDriveMonitoringTests(unittest.TestCase):
+    def test_metrics_collector_is_inside_the_registered_resource_budget(self):
+        unit = (
+            Path(__file__).resolve().parents[1]
+            / "monitoring"
+            / "systemd"
+            / "romandrive-metrics.service"
+        ).read_text(encoding="utf-8")
+        self.assertIn("MemoryMax=32M", unit)
+        self.assertIn("CPUQuota=2%", unit)
+        self.assertIn("TasksMax=8", unit)
+
     def test_private_health_probe_uses_only_the_fixed_trusted_host_and_local_forwarding(self):
         captured = {}
 

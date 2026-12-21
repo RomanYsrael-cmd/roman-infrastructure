@@ -476,9 +476,9 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("42042", args)
         self.assertIn("42043", args)
         self.assertIn("--memory", args)
-        self.assertIn("264m", args)
+        self.assertIn("200m", args)
         self.assertIn("--cpus", args)
-        self.assertIn("0.28", args)
+        self.assertIn("0.25", args)
         self.assertIn("--device-read-bps", args)
         self.assertIn("/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:20000000", args)
         self.assertIn("--device-write-bps", args)
@@ -576,8 +576,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                 "roman.platform.app": "romandrive", "io.roman.deployment.caller-revision": commit,
             }},
             "HostConfig": {"ReadonlyRootfs": True, "NetworkMode": runtime["network"],
-                "RestartPolicy": {"Name": "unless-stopped"}, "Memory": 264 * 1024**2,
-                "NanoCpus": 280_000_000, "PidsLimit": 40, "CapDrop": ["ALL"],
+                "RestartPolicy": {"Name": "unless-stopped"}, "Memory": 200 * 1024**2,
+                "NanoCpus": 250_000_000, "PidsLimit": 40, "CapDrop": ["ALL"],
                 "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {}},
             "Mounts": [{"Source": source, "Destination": destination, "RW": rw} for source, destination, rw in mounts],
             "NetworkSettings": {"Networks": {

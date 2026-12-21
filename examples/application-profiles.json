@@ -608,8 +608,8 @@
         "nextcloud_admin_user_file": "/etc/roman-platform/romandrive/nextcloud-admin-user",
         "nextcloud_admin_password_file": "/etc/roman-platform/romandrive/nextcloud-admin-password",
         "container_resources": {
-          "cpu_cores": 0.28,
-          "memory_mb": 264,
+          "cpu_cores": 0.25,
+          "memory_mb": 200,
           "pids_limit": 40
         },
         "cron_resources": {
