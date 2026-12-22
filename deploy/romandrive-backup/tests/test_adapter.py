@@ -34,7 +34,7 @@ class BackupAdapterTests(unittest.TestCase):
         self.restic_binary = Path(configured_restic) if configured_restic else self.root / "unused-restic-fixture"
         if not configured_restic:
             self.restic_binary.write_text("synthetic unit-test executable placeholder\n", encoding="utf-8")
-        self.write_config(f"file:{self.repo}", off_host=True)
+        self.write_config(str(self.repo), off_host=True)
         self.credentials.write_text("{}\n", encoding="utf-8")
         self.password.write_text("synthetic-test-password-not-for-production\n", encoding="utf-8")
         for path in (self.config, self.credentials, self.password):
@@ -64,24 +64,27 @@ class BackupAdapterTests(unittest.TestCase):
 
     def write_config(self, repository: str, *, off_host: bool):
         self.config.write_text(
-            json.dumps({"version": 1, "repository": repository, "off_host": off_host, "retention_days": 30, "upload_limit_kib": 3900}) + "\n",
+            json.dumps({"version": 1, "repository": repository, "off_host": off_host, "retention_days": 30, "transfer_limit_kib": 3900}) + "\n",
             encoding="utf-8",
         )
 
     def run_restic(self, *args: str):
-        return subprocess.run(
+        result = subprocess.run(
             [str(self.restic_binary), "--no-cache", *args],
-            check=True,
+            check=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env={
                 "PATH": os.environ.get("PATH", ""),
-                "RESTIC_REPOSITORY": f"file:{self.repo}",
+                "RESTIC_REPOSITORY": str(self.repo),
                 "RESTIC_PASSWORD_FILE": str(self.password),
                 "LANG": "C.UTF-8",
             },
             timeout=60,
         )
+        if result.returncode != 0:
+            self.fail(f"Disposable Restic operation failed: {result.stderr.decode('utf-8', 'replace')}")
+        return result
 
     def test_remote_repository_policy_rejects_local_and_plaintext_targets(self):
         self.assertTrue(_repository_is_remote("s3:https://s3.example.invalid/roman-drive/repo"))
@@ -120,7 +123,7 @@ class BackupAdapterTests(unittest.TestCase):
         with self.assertRaises(BackupError):
             self.adapter._run([str(self.restic_binary), "--no-cache", "init"])
 
-    def test_restic_upload_rate_is_capped_by_the_validated_configuration(self):
+    def test_restic_transfer_rates_are_capped_by_the_validated_configuration(self):
         calls = []
 
         def fake_runner(arguments, **kwargs):
@@ -135,8 +138,12 @@ class BackupAdapterTests(unittest.TestCase):
             allow_local_repository_for_test=True,
         )
         _, _, env = adapter._load_configuration()
+        self.assertEqual(env["RESTIC_READ_CONCURRENCY"], "1")
         adapter._restic(["check"], env)
-        self.assertEqual(calls[0][1:5], ["--no-cache", "--limit-upload", "3900", "check"])
+        self.assertEqual(
+            calls[0][1:8],
+            ["--no-cache", "--limit-upload", "3900", "--limit-download", "3900", "check"],
+        )
 
     @unittest.skipUnless(os.environ.get("ROMANDRIVE_TEST_RESTIC"), "pinned Restic integration binary is supplied in CI")
     def test_encrypted_snapshot_roundtrip_with_local_disposable_restic_repository(self):

@@ -35,5 +35,8 @@ ReadWritePaths=/run/lock/roman-platform
 TasksMax=8
 MemoryMax=256M
 CPUQuota=20%
+CPUWeight=10
+IOWeight=10
+Nice=10
 
 [Install]

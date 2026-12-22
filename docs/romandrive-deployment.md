@@ -34,12 +34,14 @@ and restores the prior maintenance and job-timer state. The app and web
 containers are restarted during recovery even if backup capture fails. No other
 application is stopped.
 
-Every Restic operation is capped at a configured upload rate no greater than
-3,900 KiB/s. The initial full-backup duration and RomanDrive maintenance-window
+Every Restic operation is capped at configured upload and download rates no
+greater than 3,900 KiB/s each. The initial full-backup duration and RomanDrive maintenance-window
 length have not been measured. Timer activation remains gated until a staging
 transfer establishes the required window and the owner accepts it. Timeout and
 termination handling attempt to restore RomanDrive containers, maintenance
-state, and the background-job timer.
+state, and the background-job timer. The service is limited to 20% CPU, 256 MiB
+memory and eight tasks. It uses low CPU/I/O weights and single-file Restic read
+concurrency. These are initial isolation ceilings, not measured throughput.
 
 The supported remote schemes are encrypted Restic object-store backends and
 HTTPS Restic servers. Local paths, `file:`, plaintext HTTP, embedded URL

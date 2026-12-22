@@ -154,21 +154,22 @@ class BackupAdapter:
         self._secure_regular(self.paths.restic, minimum_bytes=1, expected_mode=None, executable=True)
         config = _safe_json_bytes(self.paths.config.read_bytes(), "RomanDrive backup configuration")
         credentials = _safe_json_bytes(self.paths.credentials.read_bytes(), "RomanDrive backup credential file")
-        if not isinstance(config, dict) or set(config) != {"version", "repository", "off_host", "retention_days", "upload_limit_kib"}:
+        if not isinstance(config, dict) or set(config) != {"version", "repository", "off_host", "retention_days", "transfer_limit_kib"}:
             raise BackupError("The RomanDrive backup configuration has an unsupported shape.")
-        upload_limit = config.get("upload_limit_kib")
+        transfer_limit = config.get("transfer_limit_kib")
         if (
             config.get("version") != 1
             or config.get("off_host") is not True
             or config.get("retention_days") != 30
-            or not isinstance(upload_limit, int)
-            or isinstance(upload_limit, bool)
-            or not 512 <= upload_limit <= 3900
+            or not isinstance(transfer_limit, int)
+            or isinstance(transfer_limit, bool)
+            or not 512 <= transfer_limit <= 3900
         ):
             raise BackupError("The RomanDrive backup destination or retention policy is not approved.")
         repository = config.get("repository")
         if not isinstance(repository, str) or not (
-            _repository_is_remote(repository) or self.allow_local_repository_for_test and repository.startswith("file:")
+            _repository_is_remote(repository)
+            or self.allow_local_repository_for_test and (repository.startswith("file:") or Path(repository).is_absolute())
         ):
             raise BackupError("The RomanDrive repository must be an approved encrypted remote destination.")
         if not isinstance(credentials, dict) or set(credentials) - ALLOWED_CREDENTIAL_KEYS:
@@ -183,9 +184,10 @@ class BackupAdapter:
             "LANG": "C.UTF-8",
             "RESTIC_REPOSITORY": repository,
             "RESTIC_PASSWORD_FILE": str(self.paths.password),
+            "RESTIC_READ_CONCURRENCY": "1",
             **clean_credentials,
         }
-        self.upload_limit_kib = upload_limit
+        self.transfer_limit_kib = transfer_limit
         return config, clean_credentials, env
 
     def _run(
@@ -210,8 +212,9 @@ class BackupAdapter:
             index = 1
             while index < len(argv) and argv[index] == "--no-cache":
                 index += 1
-            if index < len(argv) and argv[index] == "--limit-upload" and index + 1 < len(argv) and argv[index + 1].isdigit():
-                index += 2
+            for flag in ("--limit-upload", "--limit-download"):
+                if index < len(argv) and argv[index] == flag and index + 1 < len(argv) and argv[index + 1].isdigit():
+                    index += 2
             if index >= len(argv) or argv[index] not in {"snapshots", "backup", "cat", "forget", "check"}:
                 raise BackupError("A Restic operation was outside the fixed RomanDrive backup allowlist.")
         try:
@@ -251,7 +254,12 @@ class BackupAdapter:
 
     def _restic(self, arguments: list[str], env: dict[str, str], *, timeout: int = 300) -> bytes:
         result = self._run(
-            [str(self.paths.restic), "--no-cache", "--limit-upload", str(getattr(self, "upload_limit_kib", 3900)), *arguments],
+            [
+                str(self.paths.restic), "--no-cache",
+                "--limit-upload", str(getattr(self, "transfer_limit_kib", 3900)),
+                "--limit-download", str(getattr(self, "transfer_limit_kib", 3900)),
+                *arguments,
+            ],
             env=env,
             timeout=timeout,
         )
