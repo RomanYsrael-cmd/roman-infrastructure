@@ -6,11 +6,11 @@ This is a proposed offline maintenance plan only. No filesystem command in this 
 
 ## Current evidence
 
-- **VERIFIED, live point sample:** `/srv/data` is the ext4 filesystem with UUID `dd635258-6475-4588-b5c5-5de99eeed185`. The current kernel mount does not show `prjquota` or `pquota`.
-- **VERIFIED, live point sample:** ext4 `project` and `quota` features were not present in the inspected feature list. The storage provisioner and deployment controller therefore remain opt-in and the broker is not active.
-- **VERIFIED, live point sample:** `/srv/data/romandrive` did not exist during the latest read-only check. Existing top-level HDD data is approximately 1.5 GB, including the PgBackRest repository on the same HDD. This does not identify all future writers or reserve their growth.
+- **VERIFIED, live point sample at 2026-12-22 15:41 UTC:** `/srv/data` is `/dev/sdd1`, ext4 UUID `dd635258-6475-4588-b5c5-5de99eeed185`, mounted `rw,relatime` without `prjquota` or `pquota`. The filesystem was reported clean, with 983,349,346,304 bytes total and 971,500,175,360 bytes available.
+- **VERIFIED, live point sample at 2026-12-22 15:41 UTC:** ext4 `project` and `quota` features were absent. `lsattr -pd /srv/data` returned project ID 0 without the inheritance flag. The storage provisioner and deployment controller therefore remain opt-in and the broker is not active.
+- **VERIFIED, live point sample at 2026-12-22 15:41 UTC:** `/srv/data/romandrive` did not exist. The filesystem had 1,830,363,136 bytes in use. Existing top-level HDD data includes the PgBackRest repository on the same HDD. This does not identify all future writers or reserve their growth.
 - **NOT VERIFIED:** A restorable independent off-host backup of the current HDD data is not configured. The owner has not selected an off-host destination.
-- **OWNER REVIEW REQUIRED:** Earlier SMART observations for the root SSD included nonzero raw values in attributes 5, 197, and 198. Review the complete device-health report and maintenance risk before proceeding. No storage device should be identified by a transient `/dev/sdX` name; validate the UUID before every operation.
+- **OWNER REVIEW REQUIRED:** At the 2026-12-22 15:41 UTC sample, both root SSD and HDD overall SMART self-assessments reported `PASSED`. Root SSD raw attributes 5/197/198/199 were 1/1/2/6. HDD values were 0/0/0/1 at 37°C. Review the complete device-health report and maintenance risk before proceeding. No SMART self-test was started. No storage device should be identified by a transient `/dev/sdX` name; validate the UUID before every operation.
 
 The e2fsprogs `tune2fs(8)` documentation describes `project` as the project-quota tracking feature and `-Q prjquota` as the project quota inode setting. The host reported e2fsprogs 1.47.2 during the audit. Review the manual installed on the server against the proposed commands before execution: [Ubuntu tune2fs(8) manual](https://manpages.ubuntu.com/manpages/resolute/man8/tune2fs.8.html), [Debian e2fsprogs tune2fs(8) manual](https://manpages.debian.org/bookworm/e2fsprogs/tune2fs.8.en.html).
 
