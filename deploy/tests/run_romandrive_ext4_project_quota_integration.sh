@@ -73,10 +73,16 @@ if [[ ! -L "$uuid_link" || "$(readlink -f -- "$uuid_link")" != "$loop_target" ]]
 fi
 mkdir -- "$mount_dir"
 sudo -n mount -t ext4 -o prjquota -- "$loop_device" "$mount_dir"
-sudo -n mkdir -- "$mount_dir/romandrive"
-sudo -n chattr -p 42042 +P -- "$mount_dir/romandrive"
-sudo -n mkdir -- "$mount_dir/romandrive/data" "$mount_dir/romandrive/work"
-sudo -n chown root:root -- "$mount_dir/romandrive"
+sudo -n env PYTHONPATH=deploy/romandrive-storage python3 - "$mount_dir/romandrive" <<'PY'
+import sys
+from pathlib import Path
+
+from provision import ensure_layout
+
+if not ensure_layout(Path(sys.argv[1])):
+    raise SystemExit("The new RomanDrive ext4 fixture was unexpectedly already initialized.")
+print("Fixed RomanDrive project directories initialized on the disposable ext4 fixture.")
+PY
 
 sudo -n env \
 	PYTHONPATH=deploy/romandrive-quota/package \

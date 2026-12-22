@@ -602,6 +602,7 @@
         "cron_storage_read_bps": 10000000,
         "cron_storage_write_bps": 5000000,
         "project_id": 42042,
+        "storage_gid": 42045,
         "quota_broker_socket": "/run/roman-platform/romandrive-quota/broker.sock",
         "quota_broker_container_path": "/run/romandrive-quota/broker.sock",
         "quota_broker_gid": 42042,

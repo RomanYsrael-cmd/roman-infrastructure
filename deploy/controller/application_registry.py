@@ -629,6 +629,8 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or runtime.get("cron_storage_write_bps") != 5000000
             or isinstance(runtime.get("project_id"), bool)
             or runtime.get("project_id") != 42042
+            or isinstance(runtime.get("storage_gid"), bool)
+            or runtime.get("storage_gid") != 42045
             or runtime.get("quota_broker_socket") != "/run/roman-platform/romandrive-quota/broker.sock"
             or runtime.get("quota_broker_container_path") != "/run/romandrive-quota/broker.sock"
             or runtime.get("quota_broker_gid") != 42042

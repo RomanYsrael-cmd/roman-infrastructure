@@ -1,18 +1,21 @@
 # RomanDrive host quota broker provisioning
 
-The stateful-web controller expects a fixed local AF_UNIX broker at `/run/roman-platform/romandrive-quota/broker.sock`. The Nextcloud app runs as UID 33 and joins only GID 42042 to access that socket. The broker accepts status and bounded numeric quota requests from that identity; host-root callers can request status only. It exposes no shell, Docker, arbitrary path, mount, or project-selection operation.
+The stateful-web controller expects a fixed local AF_UNIX broker at `/run/roman-platform/romandrive-quota/broker.sock`. The Nextcloud app runs as UID 33 and joins GID 42042 for the quota socket, GID 42043 for its secret files, and the RomanDrive-only storage GID 42045 for its project directories. The cron container receives GID 42045. The Nginx sidecar receives GID 42045 only for its quota-backed request-body directory. Host Nginx and other applications do not receive the storage GID. The broker accepts status and bounded numeric quota requests from the app identity. Host-root callers can request status only. It exposes no shell, Docker, arbitrary path, mount, or project-selection operation.
 
 The pinned broker source is under `deploy/romandrive-quota/`. Its package files are checked by `SHA256SUMS`; `SOURCE_REVISION` records the RomanDrive source commit mirrored by this infrastructure snapshot. Broker tests run from the mirrored package during CI.
 
 ## Provisioning gates
 
-The Ansible defaults leave both `install_romandrive_quota_broker` and `activate_romandrive_quota_broker` false. Installation and activation must be selected explicitly. Activation also requires installation and read-only checks confirming:
+The Ansible defaults leave both `install_romandrive_quota_broker` and `activate_romandrive_quota_broker` false. Installation and activation must be selected explicitly. Activation requires broker and network-guard installation, then verifies:
 
 - `/srv/data` is mounted from UUID `dd635258-6475-4588-b5c5-5de99eeed185` as ext4 with `prjquota` or `pquota` active.
-- `/srv/data/romandrive` is a root-owned directory with project ID 42042 and the ext4 project-inheritance flag.
+- GID 42045 is unused or already assigned to `romandrive-storage`.
+- The helper install path is an existing root-owned real directory.
+- The checksum-verified, no-argument provisioner can initialize only `/srv/data/romandrive`, `data`, and `work`.
+- Each directory is on the registered HDD, is owned by `root:42045` with mode 2770, and carries project ID 42042 with inheritance enabled.
 - The broker policy is a root-owned regular file with mode `0600`.
 
-No task in this integration enables project quotas, edits `/etc/fstab`, unmounts the HDD, changes its filesystem features, or alters the project directory ID. The production HDD failed these activation checks during the M0 audit. Its activation needs a separate, reviewed maintenance plan and owner authorization.
+No task in this integration enables project quotas, edits `/etc/fstab`, unmounts the HDD, or changes filesystem features. The provisioner never accepts a path, project ID, command, or group from its caller. It refuses unexpected entries and non-empty directories that lack project identity. It does not recursively change or delete data. The production HDD failed the activation preflight during the M0 audit. Use the [ext4 project quota maintenance plan](ROMANDRIVE_EXT4_PROJECT_QUOTA_MAINTENANCE_PLAN.md) before enabling ext4 project accounting.
 
 The example policy is copied only when no policy file exists. It records the 100,000,000,000-byte protected floor while leaving external reservations and reservation coverage unverified. In this state, all capacity-increasing writes remain blocked. Existing data remains readable. Do not change the policy to verified until the shared-filesystem writers, Nextcloud temporary paths, upload reservations, copies, previews, trash, versions, and caches have passed the M5 audit and stress tests.
 

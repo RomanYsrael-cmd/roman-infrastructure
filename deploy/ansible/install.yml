@@ -132,32 +132,101 @@
       when: activate_romandrive_quota_broker | bool
       tags: [romandrive-quota]
 
-    - name: Read the fixed RomanDrive project directory identity before broker activation
-      ansible.builtin.stat:
-        path: /srv/data/romandrive
-        follow: false
-      register: romandrive_quota_project_root
+    - name: Inspect the fixed RomanDrive storage group ID
+      ansible.builtin.command:
+        argv: [getent, group, '42045']
+      register: romandrive_storage_group_lookup
+      changed_when: false
+      failed_when: romandrive_storage_group_lookup.rc not in [0, 2]
       when: activate_romandrive_quota_broker | bool
       tags: [romandrive-quota]
 
-    - name: Verify the fixed project ID and inheritance flag before broker activation
+    - name: Require the RomanDrive storage group ID to be unused or correctly assigned
+      ansible.builtin.assert:
+        that:
+          - romandrive_storage_group_lookup.rc == 2 or romandrive_storage_group_lookup.stdout.split(':')[0] == 'romandrive-storage'
+        fail_msg: GID 42045 belongs to another group; RomanDrive storage initialization is blocked.
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Create the fixed RomanDrive storage group
+      ansible.builtin.group:
+        name: romandrive-storage
+        gid: 42045
+        system: true
+        state: present
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Verify the fixed RomanDrive storage provisioner checksum
       ansible.builtin.command:
-        argv: [lsattr, -d, -p, /srv/data/romandrive]
-      register: romandrive_quota_project_attributes
+        argv:
+          - sha256sum
+          - --check
+          - "{{ platform_repo_root }}/deploy/romandrive-storage/SHA256SUMS"
+        chdir: "{{ platform_repo_root }}/deploy/romandrive-storage"
+      register: romandrive_storage_package_check
       changed_when: false
       when: activate_romandrive_quota_broker | bool
       tags: [romandrive-quota]
 
-    - name: Require root-owned RomanDrive project ID 42042 with inheritance enabled
+    - name: Inspect the Roman Platform helper directory before RomanDrive provisioning
+      ansible.builtin.stat:
+        path: /opt/roman-platform/bin
+        follow: false
+      register: romandrive_helper_directory
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Require an existing root-owned Roman Platform helper directory
       ansible.builtin.assert:
         that:
-          - romandrive_quota_project_root.stat.exists
-          - romandrive_quota_project_root.stat.isdir
-          - romandrive_quota_project_root.stat.uid == 0
-          - romandrive_quota_project_attributes.stdout.split() | length >= 3
-          - romandrive_quota_project_attributes.stdout.split()[0] == '42042'
-          - "'P' in romandrive_quota_project_attributes.stdout.split()[1]"
-        fail_msg: RomanDrive broker activation requires a root-owned project directory with ID 42042 and ext4 project inheritance.
+          - romandrive_helper_directory.stat.exists
+          - romandrive_helper_directory.stat.isdir
+          - not (romandrive_helper_directory.stat.islnk | default(false))
+          - romandrive_helper_directory.stat.uid == 0
+        fail_msg: The RomanDrive provisioner requires the existing canonical root-owned helper directory.
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Install the fixed RomanDrive storage provisioner
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-storage/provision.py"
+        dest: /opt/roman-platform/bin/romandrive-storage-provisioner
+        owner: root
+        group: root
+        mode: "0750"
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Initialize only the fixed RomanDrive project directories
+      ansible.builtin.command:
+        argv: [/opt/roman-platform/bin/romandrive-storage-provisioner]
+      register: romandrive_storage_initialize
+      changed_when: romandrive_storage_initialize.stdout == 'changed'
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Read the fixed RomanDrive project attributes
+      ansible.builtin.command:
+        argv: [lsattr, -d, -p, --, "{{ item }}"]
+      register: romandrive_quota_project_attributes
+      changed_when: false
+      loop:
+        - /srv/data/romandrive
+        - /srv/data/romandrive/data
+        - /srv/data/romandrive/work
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Require project ID 42042 and inheritance on every RomanDrive directory
+      ansible.builtin.assert:
+        that:
+          - item.stdout.split() | length >= 3
+          - item.stdout.split()[0] == '42042'
+          - "'P' in item.stdout.split()[1]"
+        fail_msg: RomanDrive requires project ID 42042 with inheritance on every data and work directory.
+      loop: "{{ romandrive_quota_project_attributes.results | default([]) }}"
       when: activate_romandrive_quota_broker | bool
       tags: [romandrive-quota]
 

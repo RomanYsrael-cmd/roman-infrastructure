@@ -38,6 +38,7 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["runtime"]["storage_read_bps"], 20000000)
         self.assertEqual(app["runtime"]["storage_write_bps"], 10000000)
         self.assertEqual(app["runtime"]["project_id"], 42042)
+        self.assertEqual(app["runtime"]["storage_gid"], 42045)
         self.assertEqual(app["runtime"]["app_fpm_port"], 9000)
         self.assertEqual(app["runtime"]["web_http_port"], 8080)
         self.assertEqual(app["runtime"]["web_ip"], "172.30.76.4")
@@ -66,6 +67,7 @@ class ApplicationRegistryTests(unittest.TestCase):
             ("unstable storage device", lambda item: item["runtime"].update(storage_device_path="/dev/sdd1")),
             ("unbounded storage rate", lambda item: item["runtime"].update(storage_write_bps=100000001)),
             ("wrong project", lambda item: item["runtime"].update(project_id=42043)),
+            ("wrong storage group", lambda item: item["runtime"].update(storage_gid=42046)),
             ("arbitrary broker socket", lambda item: item["runtime"].update(quota_broker_socket="/run/docker.sock")),
             ("wrong app FPM listener", lambda item: item["runtime"].update(app_fpm_port=18100)),
             ("wrong web address", lambda item: item["runtime"].update(web_ip="172.30.76.9")),

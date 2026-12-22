@@ -1215,6 +1215,28 @@ def _romandrive_storage_io_args(runtime: dict[str, Any], *, cron: bool = False) 
     ]
 
 
+def _romandrive_storage_directory_ready(path: Path, storage_gid: int) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == 0
+        and info.st_gid == storage_gid
+        and stat.S_IMODE(info.st_mode) == 0o2770
+    )
+
+
+def _romandrive_container_group_add_matches(value: Any, expected: set[int]) -> bool:
+    return (
+        isinstance(value, list)
+        and all(isinstance(group, str) and group.isdecimal() for group in value)
+        and len(value) == len(set(value))
+        and set(value) == {str(group) for group in expected}
+    )
+
+
 def require_stateful_web_storage(app: dict[str, Any]) -> dict[str, Any]:
     """Verify the fixed RomanDrive ext4 project before any app container is started."""
     require_storage_mounts(app)
@@ -1233,6 +1255,11 @@ def require_stateful_web_storage(app: dict[str, Any]) -> dict[str, Any]:
             child = root / name
             if child.is_symlink() or not child.is_dir() or child.resolve(strict=True) != child:
                 raise DeploymentError("The RomanDrive project data and work directories must already exist without symlinks.")
+        if any(
+            not _romandrive_storage_directory_ready(directory, runtime.get("storage_gid"))
+            for directory in (root, root / "data", root / "work")
+        ):
+            raise DeploymentError("RomanDrive project directories are not owned by the fixed private storage group.")
     except OSError as exc:
         raise DeploymentError("The RomanDrive project directories could not be verified.") from exc
     mounted = run_command(
@@ -1255,6 +1282,13 @@ def require_stateful_web_storage(app: dict[str, Any]) -> dict[str, Any]:
     ):
         raise DeploymentError("The RomanDrive path is not on its registered ext4 project-quota filesystem.")
     _romandrive_mounted_storage_device(runtime, fs.get("source"))
+    try:
+        mount_device = ROMANDRIVE_DATA_MOUNT.stat().st_dev
+        for directory in (root, root / "data", root / "work"):
+            if directory.stat(follow_symlinks=False).st_dev != mount_device:
+                raise DeploymentError("RomanDrive project directories must stay on the registered HDD filesystem.")
+    except OSError as exc:
+        raise DeploymentError("The RomanDrive project filesystem identity could not be rechecked.") from exc
     for directory in (root, root / "data", root / "work"):
         result = run_command(["lsattr", "-p", "-d", "--", str(directory)], timeout=10, check=False)
         match = re.match(r"^\s*([0-9]+)\s+([A-Za-z-]+)\s+", result.stdout) if result.returncode == 0 else None
@@ -1563,6 +1597,7 @@ def _stateful_web_cron_unit_content(app: dict[str, Any], image: str) -> tuple[st
         "--cpus", str(cron_resources["cpu_cores"]),
         *_romandrive_storage_io_args(runtime, cron=True),
         "--network", runtime["database_network"], "--user", f"{runtime['uid']}:{runtime['gid']}",
+        "--group-add", str(runtime["storage_gid"]),
         "--label", "roman.platform.app=romandrive",
         "--label", "roman.platform.profile=stateful-web",
         "--label", "roman.platform.component=cron",
@@ -2391,9 +2426,9 @@ def _stateful_web_prepare_nginx_body(app: dict[str, Any]) -> Path:
         or root.is_symlink()
     ):
         raise DeploymentError("RomanDrive request buffering is outside its canonical project directory.")
-    root.mkdir(mode=0o730, exist_ok=True)
-    os.chown(root, 0, runtime["gid"])
-    root.chmod(0o730)
+    root.mkdir(mode=0o2730, exist_ok=True)
+    os.chown(root, 0, runtime["storage_gid"])
+    root.chmod(0o2730)
     result = run_command(["lsattr", "-p", "-d", "--", str(root)], timeout=10, check=False)
     match = re.match(r"^\s*([0-9]+)\s+([A-Za-z-]+)\s+", result.stdout) if result.returncode == 0 else None
     if match is None or int(match.group(1)) != runtime.get("project_id") or "P" not in match.group(2):
@@ -2438,6 +2473,7 @@ def _stateful_web_web_container_args(app: dict[str, Any], image: str, commit_sha
         "--health-cmd", "php /usr/local/bin/romandrive-nginx-healthcheck.php",
         "--health-interval", "15s", "--health-timeout", "3s", "--health-retries", "5",
         "--health-start-period", "5m",
+        "--group-add", str(runtime["storage_gid"]),
         *_romandrive_storage_io_args(runtime),
         "--mount", f"type=bind,src={html_root.as_posix()},dst={runtime['html_container_path']},readonly",
         "--mount", f"type=bind,src={body_root.as_posix()},dst={runtime['nginx_body_container_path']}",
@@ -2522,9 +2558,9 @@ def _service_container_args(
             temporary_root = work_root / directory_name
             if temporary_root.is_symlink():
                 raise DeploymentError("RomanDrive temporary storage cannot follow symlinks.")
-            temporary_root.mkdir(mode=0o770, exist_ok=True)
-            os.chown(temporary_root, 0, runtime["gid"])
-            temporary_root.chmod(0o770)
+            temporary_root.mkdir(mode=0o2770, exist_ok=True)
+            os.chown(temporary_root, 0, runtime["storage_gid"])
+            temporary_root.chmod(0o2770)
             result = run_command(["lsattr", "-p", "-d", "--", str(temporary_root)], timeout=10, check=False)
             match = re.match(r"^\s*([0-9]+)\s+([A-Za-z-]+)\s+", result.stdout) if result.returncode == 0 else None
             if match is None or int(match.group(1)) != runtime.get("project_id") or "P" not in match.group(2):
@@ -2552,7 +2588,11 @@ def _service_container_args(
         _secure_romandrive_secret_file(runtime["app_db_password_file"], runtime["secret_gid"])
         _secure_romandrive_secret_file(runtime["nextcloud_admin_user_file"], runtime["secret_gid"])
         _secure_romandrive_secret_file(runtime["nextcloud_admin_password_file"], runtime["secret_gid"])
-        args.extend(["--group-add", str(runtime["quota_broker_gid"]), "--group-add", str(runtime["secret_gid"])])
+        args.extend([
+            "--group-add", str(runtime["storage_gid"]),
+            "--group-add", str(runtime["quota_broker_gid"]),
+            "--group-add", str(runtime["secret_gid"]),
+        ])
         args.extend([
             "--mount",
             f"type=bind,src={runtime['storage_root']},dst={runtime['storage_container_path']}",
@@ -2670,6 +2710,9 @@ def _service_container_available(app: dict[str, Any], release: dict[str, Any], *
         and host.get("Memory") == runtime["container_resources"]["memory_mb"] * 1024**2
         and host.get("NanoCpus") == int(runtime["container_resources"]["cpu_cores"] * 1_000_000_000)
         and host.get("PidsLimit") == runtime["container_resources"]["pids_limit"]
+        and _romandrive_container_group_add_matches(
+            host.get("GroupAdd"), {runtime["storage_gid"], runtime["quota_broker_gid"], runtime["secret_gid"]},
+        )
         and "ALL" in host.get("CapDrop", [])
         and "no-new-privileges:true" in host.get("SecurityOpt", [])
         and host.get("PortBindings") in (None, {})
@@ -2744,6 +2787,7 @@ def _stateful_web_web_container_available(app: dict[str, Any], release: dict[str
         and host.get("Memory") == resources["memory_mb"] * 1024**2
         and host.get("NanoCpus") == int(resources["cpu_cores"] * 1_000_000_000)
         and host.get("PidsLimit") == resources["pids_limit"]
+        and _romandrive_container_group_add_matches(host.get("GroupAdd"), {runtime["storage_gid"]})
         and "ALL" in host.get("CapDrop", [])
         and "no-new-privileges:true" in host.get("SecurityOpt", [])
         and host.get("PortBindings") in (None, {})

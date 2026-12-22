@@ -45,6 +45,16 @@ class RomanDriveQuotaProvisioningTests(unittest.TestCase):
         for name in (
             "Activate the guarded RomanDrive quota broker socket",
             "Activate the downward-only RomanDrive quota guard timer",
+            "Inspect the fixed RomanDrive storage group ID",
+            "Require the RomanDrive storage group ID to be unused or correctly assigned",
+            "Create the fixed RomanDrive storage group",
+            "Verify the fixed RomanDrive storage provisioner checksum",
+            "Inspect the Roman Platform helper directory before RomanDrive provisioning",
+            "Require an existing root-owned Roman Platform helper directory",
+            "Install the fixed RomanDrive storage provisioner",
+            "Initialize only the fixed RomanDrive project directories",
+            "Read the fixed RomanDrive project attributes",
+            "Require project ID 42042 and inheritance on every RomanDrive directory",
         ):
             with self.subTest(task=name):
                 self.assertEqual(TASKS[name]["when"], "activate_romandrive_quota_broker | bool")
@@ -58,20 +68,27 @@ class RomanDriveQuotaProvisioningTests(unittest.TestCase):
         self.assertIn("'ext4'", joined)
         self.assertIn("prjquota", joined)
         self.assertIn("pquota", joined)
-        attributes = TASKS["Verify the fixed project ID and inheritance flag before broker activation"]
-        self.assertEqual(attributes["ansible.builtin.command"]["argv"], ["lsattr", "-d", "-p", "/srv/data/romandrive"])
-        project_assertions = TASKS["Require root-owned RomanDrive project ID 42042 with inheritance enabled"]["ansible.builtin.assert"]["that"]
-        self.assertTrue(any("42042" in item for item in project_assertions))
-        self.assertTrue(any("'P'" in item for item in project_assertions))
-        for name in (
-            "Read the RomanDrive HDD mount identity before broker activation",
-            "Require the exact ext4 HDD and active project-quota mount option",
-            "Read the fixed RomanDrive project directory identity before broker activation",
-            "Verify the fixed project ID and inheritance flag before broker activation",
-            "Require root-owned RomanDrive project ID 42042 with inheritance enabled",
-        ):
-            with self.subTest(task=name):
-                self.assertEqual(TASKS[name]["when"], "activate_romandrive_quota_broker | bool")
+        storage_group_lookup = TASKS["Inspect the fixed RomanDrive storage group ID"]["ansible.builtin.command"]
+        self.assertEqual(storage_group_lookup["argv"], ["getent", "group", "42045"])
+        storage_group = TASKS["Create the fixed RomanDrive storage group"]["ansible.builtin.group"]
+        self.assertEqual(storage_group, {"name": "romandrive-storage", "gid": "42045", "system": "true", "state": "present"})
+        checksum = TASKS["Verify the fixed RomanDrive storage provisioner checksum"]
+        self.assertEqual(checksum["ansible.builtin.command"]["argv"][:2], ["sha256sum", "--check"])
+        self.assertEqual(checksum["changed_when"], "false")
+        install = TASKS["Install the fixed RomanDrive storage provisioner"]["ansible.builtin.copy"]
+        self.assertEqual(install["dest"], "/opt/roman-platform/bin/romandrive-storage-provisioner")
+        self.assertEqual(install["owner"], "root")
+        self.assertEqual(install["group"], "root")
+        self.assertEqual(install["mode"], "0750")
+        initialize = TASKS["Initialize only the fixed RomanDrive project directories"]
+        self.assertEqual(initialize["ansible.builtin.command"]["argv"], ["/opt/roman-platform/bin/romandrive-storage-provisioner"])
+        self.assertEqual(initialize["changed_when"], "romandrive_storage_initialize.stdout == 'changed'")
+        attributes = TASKS["Read the fixed RomanDrive project attributes"]
+        self.assertEqual(attributes["ansible.builtin.command"]["argv"], ["lsattr", "-d", "-p", "--", "{{ item }}"])
+        self.assertEqual(attributes["loop"], ["/srv/data/romandrive", "/srv/data/romandrive/data", "/srv/data/romandrive/work"])
+        project_assertions = TASKS["Require project ID 42042 and inheritance on every RomanDrive directory"]["ansible.builtin.assert"]["that"]
+        self.assertIn("item.stdout.split()[0] == '42042'", project_assertions)
+        self.assertIn("'P' in item.stdout.split()[1]", project_assertions)
 
     def test_policy_starts_fail_closed_and_existing_policy_is_not_overwritten(self):
         policy = json.loads((BROKER / "quota.example.json").read_text(encoding="utf-8"))

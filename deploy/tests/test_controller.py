@@ -474,6 +474,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("33:33", args)
         self.assertIn("--group-add", args)
         self.assertIn("42042", args)
+        self.assertIn("42045", args)
         self.assertIn("42043", args)
         self.assertIn("--memory", args)
         self.assertIn("256m", args)
@@ -580,7 +581,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             "HostConfig": {"ReadonlyRootfs": True, "NetworkMode": runtime["network"],
                 "RestartPolicy": {"Name": "unless-stopped"}, "Memory": 256 * 1024**2,
                 "NanoCpus": 250_000_000, "PidsLimit": 40, "CapDrop": ["ALL"],
-                "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {}},
+                "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {},
+                "GroupAdd": [str(runtime["storage_gid"]), str(runtime["quota_broker_gid"]), str(runtime["secret_gid"])]},
             "Mounts": [{"Source": source, "Destination": destination, "RW": rw} for source, destination, rw in mounts],
             "NetworkSettings": {"Networks": {
                 runtime["network"]: {"IPAddress": runtime["app_ip"], "MacAddress": runtime["upload_guard_mac"]},
@@ -598,7 +600,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             "HostConfig": {"ReadonlyRootfs": True, "NetworkMode": runtime["network"],
                 "RestartPolicy": {"Name": "unless-stopped"}, "Memory": 48 * 1024**2,
                 "NanoCpus": 50_000_000, "PidsLimit": 12, "CapDrop": ["ALL"],
-                "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {}},
+                "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {},
+                "GroupAdd": [str(runtime["storage_gid"])]},
             "Mounts": [
                 {"Source": runtime["html_root"], "Destination": runtime["html_container_path"], "RW": False},
                 {"Source": runtime["nginx_body_root"], "Destination": runtime["nginx_body_container_path"], "RW": True},
@@ -608,6 +611,14 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         inspect_results = [inspect(details), inspect(web_details)]
         with mock.patch.object(deploy, "run_command", side_effect=inspect_results):
             self.assertTrue(deploy._service_container_available(app, release))
+        missing_storage_group = copy.deepcopy(details)
+        missing_storage_group["HostConfig"]["GroupAdd"].remove(str(runtime["storage_gid"]))
+        with mock.patch.object(deploy, "run_command", side_effect=[inspect(missing_storage_group), inspect(web_details)]):
+            self.assertFalse(deploy._service_container_available(app, release))
+        extra_storage_group = copy.deepcopy(web_details)
+        extra_storage_group["HostConfig"]["GroupAdd"].append("42044")
+        with mock.patch.object(deploy, "run_command", side_effect=[inspect(details), inspect(extra_storage_group)]):
+            self.assertFalse(deploy._service_container_available(app, release))
         exposed = copy.deepcopy(details)
         exposed["HostConfig"]["PortBindings"] = {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18110"}]}
         with mock.patch.object(deploy, "run_command", side_effect=[inspect(exposed), inspect(web_details)]):
@@ -634,6 +645,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("33:33", args)
         self.assertIn("--memory", args)
         self.assertIn("48m", args)
+        self.assertIn("--group-add", args)
+        self.assertIn("42045", args)
         self.assertIn("--cpus", args)
         self.assertIn("0.05", args)
         self.assertIn("--pids-limit", args)
@@ -915,6 +928,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                 "cron_storage_write_bps": 5000000,
                 "uid": 33,
                 "gid": 33,
+                "storage_gid": 42045,
                 "secret_gid": 42043,
                 "cron_resources": {"memory_mb": 64, "cpu_cores": 0.05, "pids_limit": 16},
             },
@@ -930,6 +944,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("--device-read-bps /dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:10000000", service)
         self.assertIn("--device-write-bps /dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:5000000", service)
         self.assertIn("--network roman-platform-romandrive-database --user 33:33", service)
+        self.assertIn("--group-add 42045", service)
         self.assertIn("--entrypoint php", service)
         self.assertIn("dst=/var/www/html,readonly", service)
         self.assertNotIn("postgres-app-password", service)
@@ -1078,6 +1093,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             with mock.patch.object(deploy, "ROMANDRIVE_PROJECT_ROOT", root), \
                  mock.patch.object(deploy, "ROMANDRIVE_DATA_MOUNT", mount), \
                  mock.patch.object(deploy, "require_storage_mounts"), \
+                 mock.patch.object(deploy, "_romandrive_storage_directory_ready", return_value=True), \
                  mock.patch.object(deploy, "_romandrive_mounted_storage_device", return_value=app["runtime"]["storage_device_path"]), \
                  mock.patch.object(deploy, "run_command", side_effect=command) as run, \
                  mock.patch.object(deploy, "_romandrive_broker_status", return_value=quota_status):
@@ -1091,6 +1107,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             with mock.patch.object(deploy, "ROMANDRIVE_PROJECT_ROOT", root), \
                  mock.patch.object(deploy, "ROMANDRIVE_DATA_MOUNT", mount), \
                  mock.patch.object(deploy, "require_storage_mounts"), \
+                 mock.patch.object(deploy, "_romandrive_storage_directory_ready", return_value=True), \
                  mock.patch.object(deploy, "run_command", return_value=wrong_fs), \
                  mock.patch.object(deploy, "_romandrive_broker_status") as broker:
                 with self.assertRaisesRegex(deploy.DeploymentError, "registered ext4 project-quota filesystem"):
