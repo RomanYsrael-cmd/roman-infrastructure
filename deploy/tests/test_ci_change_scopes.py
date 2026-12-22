@@ -16,6 +16,7 @@ class ChangeScopeTests(unittest.TestCase):
             "deploy/romandrive-quota/package/romandrive_quota/host.py",
             "deploy/romandrive-quota/tests/test_host_service.py",
             "deploy/romandrive_network_guard/guard.py",
+            "deploy/romandrive-backup/adapter.py",
             "deploy/romandrive-quota/systemd/romandrive-quota-guard.service",
             "deploy/scripts/build_artifact.py",
             "deploy/tests/test_build_artifact.py",
@@ -25,6 +26,7 @@ class ChangeScopeTests(unittest.TestCase):
             "deploy/tests/test_romanlms_ci_gate.py",
         ])
         self.assertTrue(result["controller"])
+        self.assertTrue(result["backup"])
         self.assertTrue(result["configuration"])
         self.assertTrue(result["workflow"])
         self.assertFalse(result["smoke"])
@@ -36,12 +38,13 @@ class ChangeScopeTests(unittest.TestCase):
             "deploy/ansible/install.yml",
             "deploy/romandrive-storage/provision.py",
             "deploy/romandrive-storage/SHA256SUMS",
+            "deploy/romandrive-backup/systemd/roman-platform-romandrive-backup.timer",
             "deploy/monitoring/collect_romanlms_production.py",
             "deploy/cloudflare/romanlms-production-proxy/worker.mjs",
             "app/smoke/server.py",
             "platform/applications.json",
         ])
-        for scope in ("ansible", "monitoring", "cloudflare", "smoke", "configuration"):
+        for scope in ("ansible", "backup", "monitoring", "cloudflare", "smoke", "configuration"):
             self.assertTrue(result[scope], scope)
         self.assertEqual(result["unknown_paths"], [])
 
@@ -52,7 +55,7 @@ class ChangeScopeTests(unittest.TestCase):
     def test_full_history_fallback_enables_all_validation_scopes(self):
         result = classify_paths(["*"])
         self.assertTrue(all(result[scope] for scope in (
-            "controller", "configuration", "ansible", "monitoring", "cloudflare", "smoke", "workflow", "ci_policy",
+            "controller", "configuration", "ansible", "backup", "monitoring", "cloudflare", "smoke", "workflow", "ci_policy",
         )))
         self.assertEqual(result["unknown_paths"], [])
 

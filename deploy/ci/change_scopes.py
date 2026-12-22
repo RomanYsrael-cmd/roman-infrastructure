@@ -15,6 +15,7 @@ SCOPES = (
     "controller",
     "configuration",
     "ansible",
+    "backup",
     "monitoring",
     "cloudflare",
     "smoke",
@@ -40,6 +41,8 @@ def classify_paths(paths: list[str]) -> dict[str, object]:
             result["ci_policy"] = True
         elif path.startswith("deploy/tests/") or path.startswith("deploy/controller/") or path.startswith("deploy/scripts/") or path.startswith("deploy/romandrive-quota/") or path.startswith("deploy/romandrive_network_guard/"):
             result["controller"] = True
+        elif path.startswith("deploy/romandrive-backup/"):
+            result["backup"] = True
         elif path.startswith("deploy/ansible/") or path.startswith("deploy/romandrive-storage/"):
             result["ansible"] = True
         elif path.startswith("deploy/monitoring/") or path == "deploy/tests/test_phase6_monitoring.py":

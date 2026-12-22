@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily encrypted RomanDrive backup
+
+[Timer]
+OnCalendar=*-*-* 02:30
+RandomizedDelaySec=15m
+AccuracySec=1m
+Persistent=true
+Unit=roman-platform-romandrive-backup.service
+
+[Install]
+WantedBy=timers.target

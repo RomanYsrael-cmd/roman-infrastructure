@@ -30,6 +30,8 @@
     install_romandrive_quota_broker: false
     activate_romandrive_quota_broker: false
     install_romandrive_network_guard: false
+    install_romandrive_backup_adapter: false
+    activate_romandrive_backup_timer: false
     tesda_tools_network_name: roman-platform-tesda-tools
     tesda_tools_network_subnet: 172.30.75.0/24
     tesda_tools_network_gateway: 172.30.75.1
@@ -83,6 +85,97 @@
           - not (activate_romandrive_quota_broker | bool) or (install_romandrive_network_guard | bool)
         fail_msg: RomanDrive quota broker activation requires the separately selected installation tasks.
       tags: [romandrive-quota]
+
+    - name: Require explicit RomanDrive backup adapter installation before timer activation
+      ansible.builtin.assert:
+        that:
+          - not (activate_romandrive_backup_timer | bool) or (install_romandrive_backup_adapter | bool)
+        fail_msg: RomanDrive backup timer activation requires its separately selected installation tasks.
+      tags: [romandrive-backup]
+
+    - name: Verify the fixed RomanDrive encrypted backup adapter package
+      ansible.builtin.command:
+        argv:
+          - sha256sum
+          - --check
+          - "{{ platform_repo_root }}/deploy/romandrive-backup/SHA256SUMS"
+        chdir: "{{ platform_repo_root }}/deploy/romandrive-backup"
+      register: romandrive_backup_package_check
+      changed_when: false
+      when: install_romandrive_backup_adapter | bool
+      tags: [romandrive-backup]
+
+    - name: Create the fixed RomanDrive backup adapter directory
+      ansible.builtin.file:
+        path: /usr/local/libexec/roman-platform
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: install_romandrive_backup_adapter | bool
+      tags: [romandrive-backup]
+
+    - name: Create the private RomanDrive backup staging directory
+      ansible.builtin.file:
+        path: /var/lib/roman-platform/romandrive-backup
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      when: install_romandrive_backup_adapter | bool
+      tags: [romandrive-backup]
+
+    - name: Install the fixed-scope RomanDrive encrypted backup adapter
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-backup/adapter.py"
+        dest: /usr/local/libexec/roman-platform/romandrive-backup
+        owner: root
+        group: root
+        mode: "0750"
+      when: install_romandrive_backup_adapter | bool
+      tags: [romandrive-backup]
+
+    - name: Install the RomanDrive encrypted backup service and daily timer
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-backup/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - roman-platform-romandrive-backup.service
+        - roman-platform-romandrive-backup.timer
+      when: install_romandrive_backup_adapter | bool
+      notify: Reload systemd manager
+      tags: [romandrive-backup]
+
+    - name: Verify RomanDrive encrypted backup destination before timer activation
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, /usr/local/libexec/roman-platform/romandrive-backup, preflight]
+      register: romandrive_backup_preflight
+      changed_when: false
+      when: activate_romandrive_backup_timer | bool
+      tags: [romandrive-backup]
+
+    - name: Require a reachable encrypted off-host RomanDrive backup repository
+      ansible.builtin.assert:
+        that:
+          - (romandrive_backup_preflight.stdout | from_json).ok | bool
+          - (romandrive_backup_preflight.stdout | from_json).off_host | bool
+          - (romandrive_backup_preflight.stdout | from_json).encrypted | bool
+          - (romandrive_backup_preflight.stdout | from_json).repository_available | bool
+        fail_msg: RomanDrive backup scheduling remains closed until the independent encrypted repository is ready.
+      when: activate_romandrive_backup_timer | bool
+      tags: [romandrive-backup]
+
+    - name: Activate the preflighted RomanDrive daily encrypted backup timer
+      ansible.builtin.systemd_service:
+        name: roman-platform-romandrive-backup.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: activate_romandrive_backup_timer | bool
+      tags: [romandrive-backup]
 
     - name: Verify the fixed RomanDrive upload guard source checksum
       ansible.builtin.command:

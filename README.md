@@ -17,6 +17,8 @@ The RomanLMS OIDC policy prerequisite merged as [PR #111](https://github.com/Rom
 
 See [the platform overview](docs/universal-deployment-platform.md), [onboarding guide](docs/application-onboarding.md), [migration lifecycle](docs/database-migration-lifecycle.md), and [operations runbook](docs/universal-deployment-runbook.md).
 
+Draft RomanDrive integration work is tracked in [PR #48](https://github.com/RomanYsrael-cmd/roman-infrastructure/pull/48). The additive `stateful-web` profile and the fixed-scope encrypted backup adapter remain unmerged and are not installed on production. See the [RomanDrive deployment integration](docs/romandrive-deployment.md) for the current backup gate and controller behavior.
+
 ## Repository map
 
 - `deploy/controller/`: restricted deployment controller, application registry, migration planner and OIDC verifier.
