@@ -34,6 +34,8 @@ class ChangeScopeTests(unittest.TestCase):
     def test_infrastructure_components_map_to_their_focused_checks(self):
         result = classify_paths([
             "deploy/ansible/install.yml",
+            "deploy/romandrive-storage/provision.py",
+            "deploy/romandrive-storage/SHA256SUMS",
             "deploy/monitoring/collect_romanlms_production.py",
             "deploy/cloudflare/romanlms-production-proxy/worker.mjs",
             "app/smoke/server.py",
