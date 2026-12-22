@@ -158,7 +158,10 @@ print(json.dumps({"uid": os.geteuid(), "quota_enforced": quota_was_enforced}))
 
     def drop_to_ci_writer() -> None:
         if hasattr(os, "setgroups"):
-            os.setgroups([])
+            # Keep the provisioned RomanDrive storage group so the fixture
+            # writer can traverse the root-owned project root. The data
+            # directory itself is then owned by this isolated CI writer.
+            os.setgroups([42045])
         os.setgid(writer_gid)
         os.setuid(writer_uid)
 
