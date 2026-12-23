@@ -447,6 +447,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         value = request(commit_sha=SHA)
         image = app["image_namespace"] + "@sha256:" + DIGEST
         with mock.patch.object(deploy, "require_stateful_web_storage"), \
+             mock.patch.object(deploy, "_romandrive_parent_block_device_path", return_value="/dev/sdd"), \
              mock.patch.object(Path, "mkdir"), mock.patch.object(Path, "chmod"), \
              mock.patch.object(deploy.os, "chown", create=True), \
              mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, "42042 ------------P-- /srv/data/romandrive/work/temp\n", "")), \
@@ -481,9 +482,9 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("--cpus", args)
         self.assertIn("0.25", args)
         self.assertIn("--device-read-bps", args)
-        self.assertIn("/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:20000000", args)
+        self.assertIn("/dev/sdd:20000000", args)
         self.assertIn("--device-write-bps", args)
-        self.assertIn("/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:10000000", args)
+        self.assertIn("/dev/sdd:10000000", args)
         self.assertIn("172.30.76.3", args)
         self.assertIn("roman.platform.component=app", args)
         self.assertEqual(args[:2], ["docker", "create"])
@@ -654,6 +655,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         app = self.app("romandrive")
         image = app["image_namespace"] + "@sha256:" + DIGEST
         with mock.patch.object(deploy, "_stateful_web_prepare_nginx_body", return_value=Path("/srv/data/romandrive/work/nginx-body")), \
+             mock.patch.object(deploy, "_romandrive_parent_block_device_path", return_value="/dev/sdd"), \
              mock.patch.object(Path, "is_dir", return_value=True), \
              mock.patch.object(Path, "resolve", return_value=Path("/srv/apps/romandrive/html")):
             args = deploy._stateful_web_web_container_args(app, image, SHA)
@@ -679,6 +681,17 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("php /usr/local/bin/romandrive-nginx-healthcheck.php", args)
         self.assertNotIn("--publish", args)
         self.assertFalse(any("docker.sock" in value or "postgres" in value or "config_root" in value for value in args))
+
+    def test_romandrive_start_failure_requires_confirmed_container_state_before_recovery(self):
+        name = "roman-platform-romandrive-aaaaaaaaaaaa"
+        with mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, "created\n", "")):
+            self.assertFalse(deploy._stateful_web_candidate_may_have_started(name))
+        with mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, "running\n", "")):
+            self.assertTrue(deploy._stateful_web_candidate_may_have_started(name))
+        with mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 1, "", "Error: No such object")):
+            self.assertFalse(deploy._stateful_web_candidate_may_have_started(name))
+        with mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 1, "", "permission denied")):
+            self.assertTrue(deploy._stateful_web_candidate_may_have_started(name))
 
     def test_upload_guard_preflight_requires_root_owned_source_and_enabled_active_timer(self):
         path = Path("C:/fixed/romandrive-network-guard.py")
@@ -972,14 +985,15 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         }
         image = "ghcr.io/romanysrael-cmd/roman-drive@sha256:" + "a" * 64
         with mock.patch.object(deploy, "require_stateful_web_storage"), \
+             mock.patch.object(deploy, "_romandrive_parent_block_device_path", return_value="/dev/sdd"), \
              mock.patch.object(deploy, "_service_runtime_env_file", return_value=Path("/etc/roman-platform/romandrive/runtime.env")), \
              mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/x"), Path("/y"))):
             service, timer = deploy._stateful_web_cron_unit_content(app, image)
         self.assertIn("docker run --rm --name roman-platform-romandrive-cron", service)
         self.assertIn("--memory 64m --cpus 0.05", service)
         self.assertIn("--pids-limit 16", service)
-        self.assertIn("--device-read-bps /dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:10000000", service)
-        self.assertIn("--device-write-bps /dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185:5000000", service)
+        self.assertIn("--device-read-bps /dev/sdd:10000000", service)
+        self.assertIn("--device-write-bps /dev/sdd:5000000", service)
         self.assertIn("--network roman-platform-romandrive-database --user 33:33", service)
         self.assertIn("--group-add 42045", service)
         self.assertIn("--entrypoint php", service)
@@ -1199,17 +1213,37 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
              mock.patch.object(deploy.os, "minor", side_effect=minors.__getitem__, create=True):
             with self.assertRaisesRegex(deploy.DeploymentError, "fixed fully allocated file"):
                 deploy._romandrive_mounted_storage_device(runtime, "/dev/loop12")
-        self.assertEqual(
-            deploy._romandrive_storage_io_args(runtime),
-            ["--device-read-bps", f"{expected_path}:20000000", "--device-write-bps", f"{expected_path}:10000000"],
-        )
-        self.assertEqual(
-            deploy._romandrive_storage_io_args(runtime, cron=True),
-            ["--device-read-bps", f"{expected_path}:10000000", "--device-write-bps", f"{expected_path}:5000000"],
-        )
+        with mock.patch.object(deploy, "_romandrive_parent_block_device_path", return_value="/dev/sdd"):
+            self.assertEqual(
+                deploy._romandrive_storage_io_args(runtime),
+                ["--device-read-bps", "/dev/sdd:20000000", "--device-write-bps", "/dev/sdd:10000000"],
+            )
+            self.assertEqual(
+                deploy._romandrive_storage_io_args(runtime, cron=True),
+                ["--device-read-bps", "/dev/sdd:10000000", "--device-write-bps", "/dev/sdd:5000000"],
+            )
         unsafe = {**runtime, "storage_device_path": "/dev/sdd1"}
         with self.assertRaisesRegex(deploy.DeploymentError, "fixed UUID path"):
             deploy._romandrive_storage_io_args(unsafe)
+
+    def test_romandrive_parent_io_device_is_derived_from_verified_sysfs_identity(self):
+        device = SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=849)
+        disk = SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=848)
+        resolved_paths = iter((Path("/dev/sdd1"), Path("/sys/devices/pci0000:00/block/sdd/sdd1")))
+        partition_markers = iter((True, False))
+        major_numbers = {849: 8, 848: 8}
+        minor_numbers = {849: 49, 848: 48}
+        with mock.patch.object(Path, "resolve", side_effect=lambda *args, **kwargs: next(resolved_paths)), \
+             mock.patch.object(Path, "stat", side_effect=(device, disk)), \
+             mock.patch.object(Path, "is_file", side_effect=lambda: next(partition_markers)), \
+             mock.patch.object(Path, "exists", return_value=False), \
+             mock.patch.object(Path, "read_text", return_value="8:48"), \
+             mock.patch.object(deploy.os, "major", side_effect=major_numbers.__getitem__, create=True), \
+             mock.patch.object(deploy.os, "minor", side_effect=minor_numbers.__getitem__, create=True):
+            self.assertEqual(
+                deploy._romandrive_parent_block_device_path("/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185"),
+                "/dev/sdd",
+            )
 
     def test_romandrive_network_must_match_the_registered_private_subnet(self):
         app = self.app("romandrive")
