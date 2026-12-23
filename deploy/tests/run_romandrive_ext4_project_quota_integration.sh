@@ -73,13 +73,15 @@ if [[ ! -L "$uuid_link" || "$(readlink -f -- "$uuid_link")" != "$loop_target" ]]
 fi
 mkdir -- "$mount_dir"
 sudo -n mount -t ext4 -o prjquota -- "$loop_device" "$mount_dir"
-sudo -n env PYTHONPATH=deploy/romandrive-storage python3 - "$mount_dir/romandrive" <<'PY'
+sudo -n env PYTHONPATH=deploy/romandrive-storage python3 - "$mount_dir" <<'PY'
 import sys
 from pathlib import Path
 
-from provision import ensure_layout
+import provision
 
-if not ensure_layout(Path(sys.argv[1])):
+project_root = Path(sys.argv[1])
+provision.PROJECT_ROOT = project_root
+if not provision.ensure_layout(project_root):
     raise SystemExit("The new RomanDrive ext4 fixture was unexpectedly already initialized.")
 print("Fixed RomanDrive project directories initialized on the disposable ext4 fixture.")
 PY
@@ -99,14 +101,15 @@ from unittest import mock
 from romandrive_quota import host
 
 mount = Path(os.environ["ROMANDRIVE_TEST_MOUNT"])
-project = mount / "romandrive"
+project = mount
 data = project / "data"
 work = project / "work"
 quota_limit = 16 * 1024 * 1024
 
 with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]), \
      mock.patch.object(host, "MOUNT_PATH", mount), \
-     mock.patch.object(host, "PROJECT_ROOT", project):
+     mock.patch.object(host, "PROJECT_ROOT", project), \
+     mock.patch.object(host, "_verify_backing_image"):
     host._verify_mount_and_project()
     status = Path("/proc/self/status").read_text(encoding="ascii")
     effective_caps = int(next(line.split()[1] for line in status.splitlines() if line.startswith("CapEff:")), 16)
@@ -128,8 +131,19 @@ with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]
         raise SystemExit("Kernel project quota did not report the exact initial hard limit.")
 
     large_file = data / "synthetic-over-limit.bin"
-    writer_uid = int(os.environ["SUDO_UID"])
-    writer_gid = int(os.environ["SUDO_GID"])
+    sudo_uid = int(os.environ.get("SUDO_UID", "0"))
+    if sudo_uid > 0:
+        writer_uid = sudo_uid
+        writer_gid = int(os.environ["SUDO_GID"])
+    else:
+        # The isolated Roman Infrastructure runner executes as root so this
+        # test can mount a disposable loop-backed ext4 image. Use nobody for
+        # the quota-limited writer in that runner mode.
+        import pwd
+
+        writer = pwd.getpwnam("nobody")
+        writer_uid = writer.pw_uid
+        writer_gid = writer.pw_gid
     if writer_uid == 0:
         raise SystemExit("The disposable quota test needs a non-root CI writer.")
     os.chown(data, writer_uid, writer_gid)
@@ -227,7 +241,8 @@ mount = Path(os.environ["ROMANDRIVE_TEST_MOUNT"])
 project = mount / "romandrive"
 with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]), \
      mock.patch.object(host, "MOUNT_PATH", mount), \
-     mock.patch.object(host, "PROJECT_ROOT", project):
+     mock.patch.object(host, "PROJECT_ROOT", project), \
+     mock.patch.object(host, "_verify_backing_image"):
     host._verify_mount_and_project()
     used, hard_limit = host._project_quota()
     if hard_limit != 1 * 1024 * 1024 or used < hard_limit:
