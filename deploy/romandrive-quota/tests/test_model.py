@@ -32,6 +32,22 @@ class CapacityModelTests(unittest.TestCase):
         self.assertEqual(result.effective_writable_bytes, 200_000_000_000)
         self.assertFalse(result.writes_blocked)
 
+    def test_safe_quota_is_capped_by_both_backing_hdd_and_project_volume(self):
+        result = calculate_capacity(CapacityInputs(
+            filesystem_available_bytes=450_000_000_000,
+            current_project_usage_bytes=30_000_000_000,
+            configured_quota_bytes=300_000_000_000,
+            project_volume_capacity_bytes=350_000_000_000,
+            non_romandrive_reserved_growth_bytes=5_000_000_000,
+            pending_unallocated_upload_reservations_bytes=0,
+            operational_safety_margin_bytes=10_000_000_000,
+            reservation_coverage_verified=True,
+        ))
+        self.assertEqual(result.remaining_write_budget_bytes, 320_000_000_000)
+        self.assertEqual(result.maximum_safe_total_quota_bytes, 350_000_000_000)
+        self.assertEqual(result.effective_writable_bytes, 270_000_000_000)
+        self.assertFalse(result.writes_blocked)
+
     def test_unverified_reservations_never_become_zero_reservations(self):
         result = calculate_capacity(CapacityInputs(
             filesystem_available_bytes=900_000_000_000,

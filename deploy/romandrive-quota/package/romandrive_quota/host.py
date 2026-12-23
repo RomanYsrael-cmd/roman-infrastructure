@@ -38,6 +38,11 @@ OUTER_FILESYSTEM_UUID = "dd635258-6475-4588-b5c5-5de99eeed185"
 OUTER_MOUNT_PATH = Path("/srv/data")
 IMAGE_PATH = Path("/srv/data/romandrive-storage.img")
 IMAGE_SIZE_BYTES = 510_000_000_000
+# Keep ten decimal GB of the fixed image outside RomanDrive's project quota
+# for ext4 metadata and filesystem-level variance. The remaining ceiling is
+# below the verified free block count of this image and also bounds quota
+# increases if outer HDD free space rises after unrelated files are removed.
+PROJECT_VOLUME_CAPACITY_BYTES = IMAGE_SIZE_BYTES - 10_000_000_000
 MOUNT_PATH = Path("/srv/data/romandrive")
 PROJECT_ROOT = Path("/srv/data/romandrive")
 PROJECT_ID = 42042
@@ -498,38 +503,38 @@ class QuotaService:
         configured_pending = config["pending_unallocated_upload_reservations_bytes"]
         combined_pending = None if configured_pending is None else int(configured_pending) + active_reserved_bytes
 
-        def snapshot() -> tuple[Any, Any, int, int, int]:
-            fs = os.statvfs(PROJECT_ROOT)
-            available_bytes = int(fs.f_bavail) * int(fs.f_frsize)
+        outer_fs = os.statvfs(OUTER_MOUNT_PATH)
+        outer_available = int(outer_fs.f_bavail) * int(outer_fs.f_frsize)
+
+        def snapshot() -> tuple[int, Any, int, int]:
+            # ext4 statvfs on a project-quota root is capped by that project's
+            # current hard limit. Feeding it back into capacity calculation
+            # makes the safety guard repeatedly shrink the quota to current
+            # usage. Use the verified backing HDD free space for the protected
+            # reserve, and separately cap the total by this fixed image's
+            # conservative project-data capacity.
             result_value = calculate_capacity(CapacityInputs(
-                filesystem_available_bytes=available_bytes,
+                filesystem_available_bytes=outer_available,
                 current_project_usage_bytes=used,
                 configured_quota_bytes=configured,
+                project_volume_capacity_bytes=PROJECT_VOLUME_CAPACITY_BYTES,
                 protected_headroom_bytes=int(config["protected_headroom_bytes"]),
                 non_romandrive_reserved_growth_bytes=config["non_romandrive_reserved_growth_bytes"],
                 pending_unallocated_upload_reservations_bytes=combined_pending,
                 operational_safety_margin_bytes=config["operational_safety_margin_bytes"],
                 reservation_coverage_verified=config["reservation_coverage_verified"],
             ))
-            # Active admissions reduce what new writes and quota increases may
-            # claim, but the kernel ceiling stays at the safe configured total.
-            # Each admitted stream is separately bounded to its lease, and ext4
-            # remains the last physical boundary if shared free space changes.
-            base_free_budget = max(0, available_bytes - int(config["protected_headroom_bytes"]))
-            if config["non_romandrive_reserved_growth_bytes"] is not None:
-                base_free_budget = max(0, base_free_budget - int(config["non_romandrive_reserved_growth_bytes"]))
-            if configured_pending is not None:
-                base_free_budget = max(0, base_free_budget - int(configured_pending))
-            if config["operational_safety_margin_bytes"] is not None:
-                base_free_budget = max(0, base_free_budget - int(config["operational_safety_margin_bytes"]))
-            safe_physical_total = used if not result_value.inputs_verified else used + base_free_budget
+            safe_physical_total = (
+                used
+                if result_value.maximum_safe_total_quota_bytes is None
+                else result_value.maximum_safe_total_quota_bytes
+            )
             physical_ceiling = min(configured, safe_physical_total)
-            return fs, result_value, available_bytes, physical_hard_limit_bytes(used, physical_ceiling), physical_ceiling
+            safe_volume_available = max(0, PROJECT_VOLUME_CAPACITY_BYTES - used)
+            return safe_volume_available, result_value, physical_hard_limit_bytes(used, physical_ceiling), physical_ceiling
 
-        fs, result, available, expected_limit, safe_physical_total = snapshot()
-        outer_fs = os.statvfs(OUTER_MOUNT_PATH)
+        safe_volume_available, result, expected_limit, safe_physical_total = snapshot()
         image_info = IMAGE_PATH.lstat()
-        outer_available = int(outer_fs.f_bavail) * int(outer_fs.f_frsize)
         limit_matches = hard_limit == expected_limit
         writes_blocked = result.writes_blocked or not limit_matches
         return {
@@ -539,8 +544,8 @@ class QuotaService:
             "project_id": PROJECT_ID,
             "project_quota_active": True,
             "kernel_limit_matches_effective": limit_matches,
-            "filesystem_capacity_bytes": int(fs.f_blocks) * int(fs.f_frsize),
-            "filesystem_available_bytes": available,
+            "filesystem_capacity_bytes": PROJECT_VOLUME_CAPACITY_BYTES,
+            "filesystem_available_bytes": safe_volume_available,
             "outer_filesystem_capacity_bytes": int(outer_fs.f_blocks) * int(outer_fs.f_frsize),
             "outer_filesystem_available_bytes": outer_available,
             "backing_image_bytes": int(image_info.st_size),

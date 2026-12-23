@@ -25,6 +25,7 @@ class CapacityInputs:
     filesystem_available_bytes: int
     current_project_usage_bytes: int
     configured_quota_bytes: int
+    project_volume_capacity_bytes: int | None = None
     protected_headroom_bytes: int = PROTECTED_HEADROOM_BYTES
     non_romandrive_reserved_growth_bytes: int | None = None
     pending_unallocated_upload_reservations_bytes: int | None = None
@@ -61,10 +62,10 @@ def physical_hard_limit_bytes(
 def calculate_capacity(inputs: CapacityInputs) -> CapacityResult:
     """Calculate the maximum total project quota without double-counting use.
 
-    Filesystem available space already excludes allocated blocks, including
-    current project use. Project use is added only when converting the
-    remaining free-space budget into a total quota ceiling. Missing reservation
-    data is never treated as zero.
+    Backing-filesystem availability is the live physical free-space observation.
+    Project use is added only when converting the remaining growth budget into
+    a total quota ceiling, then an optional fixed-volume cap is applied. Missing
+    reservation data is never treated as zero.
     """
     available = _bytes(inputs.filesystem_available_bytes, "filesystem available")
     used = _bytes(inputs.current_project_usage_bytes, "project usage")
@@ -93,6 +94,9 @@ def calculate_capacity(inputs: CapacityInputs) -> CapacityResult:
     pending = _bytes(reserves[1], "pending upload reservation")
     margin = _bytes(reserves[2], "operational safety margin")
     remaining = max(0, available - protected - external - pending - margin)
+    if inputs.project_volume_capacity_bytes is not None:
+        volume_capacity = _bytes(inputs.project_volume_capacity_bytes, "project volume capacity")
+        remaining = min(remaining, max(0, volume_capacity - used))
     maximum = used + remaining
     effective = min(configured, maximum)
     writable = max(0, effective - used)
