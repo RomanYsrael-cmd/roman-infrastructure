@@ -49,4 +49,9 @@ def parse_request(raw: bytes) -> dict[str, object]:
         if not isinstance(lease_id, str) or len(lease_id) != 32 or any(char not in "0123456789abcdef" for char in lease_id):
             raise ProtocolError("write reservation lease is invalid")
         return request
+    if request["op"] == "renew_write" and set(request) == {"op", "lease_id"}:
+        lease_id = request["lease_id"]
+        if not isinstance(lease_id, str) or len(lease_id) != 32 or any(char not in "0123456789abcdef" for char in lease_id):
+            raise ProtocolError("write reservation lease is invalid")
+        return request
     raise ProtocolError("operation or fields are not allowed")

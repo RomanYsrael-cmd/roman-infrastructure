@@ -59,6 +59,51 @@ class QuotaServiceTests(unittest.TestCase):
         self.assertEqual(result["reserved_bytes"], 7_000_000_000)
         self.assertEqual(write_reservations.call_args.args[0][0]["reserved_bytes"], 7_000_000_000)
 
+    def test_expired_write_admissions_are_reaped_without_touching_live_leases(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_directory = Path(temporary_directory)
+            state_directory.chmod(0o750)
+            lease_file = state_directory / "write-reservations.json"
+            expired = {"lease_id": "a" * 32, "reserved_bytes": 100, "expires_at_unix": 1}
+            live = {"lease_id": "b" * 32, "reserved_bytes": 200, "expires_at_unix": int(host.time.time()) + 60}
+            with mock.patch.object(host, "STATE_DIR", state_directory), \
+                 mock.patch.object(host, "RESERVATIONS_PATH", lease_file), \
+                 mock.patch.object(host, "STATE_OWNER_UID", os.geteuid()):
+                host._atomic_reservations_write([expired, live])
+                self.assertEqual(host._read_write_reservations(), [live])
+                self.assertEqual(json.loads(lease_file.read_text(encoding="ascii")), [live])
+
+    def test_live_write_admission_can_be_renewed_but_expired_lease_cannot(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_directory = Path(temporary_directory)
+            state_directory.chmod(0o750)
+            lease_file = state_directory / "write-reservations.json"
+            lease_id = "a" * 32
+            service = host.QuotaService()
+            with mock.patch.object(host, "STATE_DIR", state_directory), \
+                 mock.patch.object(host, "RESERVATIONS_PATH", lease_file), \
+                 mock.patch.object(host, "STATE_OWNER_UID", os.geteuid()), \
+                 mock.patch.object(host, "_verify_mount_and_project"), \
+                 mock.patch.object(host.time, "time", return_value=10_000):
+                host._atomic_reservations_write([{
+                    "lease_id": lease_id,
+                    "reserved_bytes": 1024,
+                    "expires_at_unix": 10_001,
+                }])
+                renewed = service.renew_write(lease_id)
+                self.assertTrue(renewed["lease_renewed"])
+                self.assertEqual(renewed["expires_at_unix"], 10_000 + host.WRITE_RESERVATION_TTL_SECONDS)
+                self.assertEqual(json.loads(lease_file.read_text(encoding="ascii"))[0]["expires_at_unix"], renewed["expires_at_unix"])
+
+                host._atomic_reservations_write([{
+                    "lease_id": lease_id,
+                    "reserved_bytes": 1024,
+                    "expires_at_unix": 9_999,
+                }])
+                with self.assertRaises(host.BrokerError):
+                    service.renew_write(lease_id)
+                self.assertEqual(json.loads(lease_file.read_text(encoding="ascii")), [])
+
     def _verify_mount_fixture(self, *, options, project_id, inherit, uuid_matches):
         with tempfile.TemporaryDirectory() as temporary_directory:
             mount_path = Path(temporary_directory)
@@ -305,6 +350,29 @@ class BrokerServerTests(unittest.TestCase):
         self.assertEqual(payload["status"], {"project_quota_active": True})
         service.status.assert_called_once_with()
         service.set_configured_quota.assert_not_called()
+
+    def test_authorized_app_peer_can_request_fixed_write_admission_operations(self):
+        payload, service = self.exchange(host.APP_UID, b'{"op":"reserve_write","reserved_bytes":1024}\n')
+        self.assertTrue(payload["ok"])
+        service.reserve_write.assert_called_once_with(1024)
+        payload, service = self.exchange(host.APP_UID, b'{"op":"release_write","lease_id":"0123456789abcdef0123456789abcdef"}\n')
+        self.assertTrue(payload["ok"])
+        service.release_write.assert_called_once_with("0123456789abcdef0123456789abcdef")
+        payload, service = self.exchange(host.APP_UID, b'{"op":"renew_write","lease_id":"0123456789abcdef0123456789abcdef"}\n')
+        self.assertTrue(payload["ok"])
+        service.renew_write.assert_called_once_with("0123456789abcdef0123456789abcdef")
+
+    def test_root_controller_cannot_change_write_admission_leases(self):
+        for request in (
+            b'{"op":"reserve_write","reserved_bytes":1024}\n',
+            b'{"op":"release_write","lease_id":"0123456789abcdef0123456789abcdef"}\n',
+            b'{"op":"renew_write","lease_id":"0123456789abcdef0123456789abcdef"}\n',
+        ):
+            payload, service = self.exchange(0, request)
+            self.assertFalse(payload["ok"])
+            service.reserve_write.assert_not_called()
+            service.release_write.assert_not_called()
+            service.renew_write.assert_not_called()
 
     def test_root_controller_can_request_read_only_status(self):
         payload, service = self.exchange(0, b'{"op":"status"}\n')

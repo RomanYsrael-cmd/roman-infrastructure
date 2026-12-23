@@ -39,6 +39,8 @@ def handle_connection(connection: socket.socket, service: QuotaService) -> None:
             result = service.reserve_write(request["reserved_bytes"])
         elif request["op"] == "reserve_all_write":
             result = service.reserve_write(None)
+        elif request["op"] == "renew_write":
+            result = service.renew_write(request["lease_id"])
         else:
             result = service.release_write(request["lease_id"])
         response: dict[str, Any] = {"ok": True, "status": result}

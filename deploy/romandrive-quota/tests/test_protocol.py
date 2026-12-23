@@ -23,6 +23,10 @@ class ProtocolTests(unittest.TestCase):
             parse_request(b'{"op":"release_write","lease_id":"0123456789abcdef0123456789abcdef"}\n'),
             {"op": "release_write", "lease_id": "0123456789abcdef0123456789abcdef"},
         )
+        self.assertEqual(
+            parse_request(b'{"op":"renew_write","lease_id":"0123456789abcdef0123456789abcdef"}\n'),
+            {"op": "renew_write", "lease_id": "0123456789abcdef0123456789abcdef"},
+        )
 
     def test_arbitrary_operations_and_extra_fields_are_rejected(self):
         invalid = (
@@ -34,6 +38,8 @@ class ProtocolTests(unittest.TestCase):
             b'{"op":"reserve_write","reserved_bytes":0}\n',
             b'{"op":"reserve_all_write","path":"/srv/data"}\n',
             b'{"op":"release_write","lease_id":"../etc/passwd"}\n',
+            b'{"op":"renew_write","lease_id":"../etc/passwd"}\n',
+            b'{"op":"renew_write","lease_id":"0123456789abcdef0123456789abcdef","path":"/"}\n',
             b'{"op":"status"}',
         )
         for request in invalid:

@@ -433,6 +433,19 @@ class QuotaService:
                 _atomic_reservations_write(remaining)
             return self._status()
 
+    def renew_write(self, lease_id: str) -> dict[str, Any]:
+        """Extend a live lease so long transfers remain reserved while active."""
+        with self._lock, _exclusive_state_lock():
+            _verify_mount_and_project()
+            reservations = _read_write_reservations()
+            for item in reservations:
+                if item["lease_id"] == lease_id:
+                    expires_at = int(time.time()) + WRITE_RESERVATION_TTL_SECONDS
+                    item["expires_at_unix"] = expires_at
+                    _atomic_reservations_write(reservations)
+                    return {"lease_renewed": True, "expires_at_unix": expires_at}
+            raise BrokerError("write reservation is no longer active")
+
     def reconcile_lower_limit(self) -> dict[str, Any]:
         """Lower an unsafe limit from the root-only periodic guard path."""
         with self._lock, _exclusive_state_lock():
