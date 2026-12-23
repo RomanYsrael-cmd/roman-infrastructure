@@ -69,7 +69,9 @@ class QuotaServiceTests(unittest.TestCase):
             with mock.patch.object(host, "STATE_DIR", state_directory), \
                  mock.patch.object(host, "RESERVATIONS_PATH", lease_file), \
                  mock.patch.object(host, "STATE_OWNER_UID", os.geteuid()):
-                host._atomic_reservations_write([expired, live])
+                state_directory.mkdir(mode=0o750)
+                lease_file.write_text(json.dumps([expired, live]), encoding="ascii")
+                lease_file.chmod(0o600)
                 self.assertEqual(host._read_write_reservations(), [live])
                 self.assertEqual(json.loads(lease_file.read_text(encoding="ascii")), [live])
 
@@ -302,6 +304,9 @@ class BrokerServerTests(unittest.TestCase):
         connection, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         service = mock.Mock()
         service.status.return_value = {"project_quota_active": True}
+        service.reserve_write.return_value = {"lease_id": "0123456789abcdef0123456789abcdef", "reserved_bytes": 1024}
+        service.release_write.return_value = {"released": True}
+        service.renew_write.return_value = {"lease_renewed": True}
         try:
             peer.sendall(request)
             with mock.patch.object(server, "_peer_uid", return_value=peer_uid):
