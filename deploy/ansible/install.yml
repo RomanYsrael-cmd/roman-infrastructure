@@ -214,14 +214,13 @@
       when: activate_romandrive_quota_broker | bool
       tags: [romandrive-quota]
 
-    - name: Require the exact ext4 HDD and active project-quota mount option
+    - name: Require the exact ext4 backing HDD identity
       ansible.builtin.assert:
         that:
           - romandrive_quota_mount.stdout.split() | length == 3
           - romandrive_quota_mount.stdout.split()[0] == 'dd635258-6475-4588-b5c5-5de99eeed185'
           - romandrive_quota_mount.stdout.split()[1] == 'ext4'
-          - "'prjquota' in romandrive_quota_mount.stdout.split()[2].split(',') or 'pquota' in romandrive_quota_mount.stdout.split()[2].split(',')"
-        fail_msg: RomanDrive broker activation requires the verified HDD UUID mounted as ext4 with project quotas active.
+        fail_msg: RomanDrive storage activation requires the registered HDD mounted as ext4.
       when: activate_romandrive_quota_broker | bool
       tags: [romandrive-quota]
 
@@ -292,7 +291,44 @@
       when: activate_romandrive_quota_broker | bool
       tags: [romandrive-quota]
 
-    - name: Initialize only the fixed RomanDrive project directories
+    - name: Install the fixed RomanDrive image provisioner
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-storage/provision_image.py"
+        dest: /opt/roman-platform/bin/romandrive-storage-image-provisioner
+        owner: root
+        group: root
+        mode: "0750"
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Prepare or verify the fully allocated RomanDrive storage image
+      ansible.builtin.command:
+        argv: [/opt/roman-platform/bin/romandrive-storage-image-provisioner]
+      register: romandrive_storage_image_initialize
+      changed_when: romandrive_storage_image_initialize.stdout == 'created'
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Install the fixed RomanDrive image mount unit
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-storage/srv-data-romandrive.mount"
+        dest: /etc/systemd/system/srv-data-romandrive.mount
+        owner: root
+        group: root
+        mode: "0644"
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Reload systemd and mount the fixed RomanDrive image
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        name: srv-data-romandrive.mount
+        enabled: true
+        state: started
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Initialize the fixed RomanDrive project and initial quota
       ansible.builtin.command:
         argv: [/opt/roman-platform/bin/romandrive-storage-provisioner]
       register: romandrive_storage_initialize
@@ -309,6 +345,7 @@
         - /srv/data/romandrive
         - /srv/data/romandrive/data
         - /srv/data/romandrive/work
+        - /srv/data/romandrive/lost+found
       when: activate_romandrive_quota_broker | bool
       tags: [romandrive-quota]
 
@@ -318,7 +355,7 @@
           - item.stdout.split() | length >= 3
           - item.stdout.split()[0] == '42042'
           - "'P' in item.stdout.split()[1]"
-        fail_msg: RomanDrive requires project ID 42042 with inheritance on every data and work directory.
+        fail_msg: RomanDrive requires project ID 42042 with inheritance on the project root, data, work, and lost+found.
       loop: "{{ romandrive_quota_project_attributes.results | default([]) }}"
       when: activate_romandrive_quota_broker | bool
       tags: [romandrive-quota]

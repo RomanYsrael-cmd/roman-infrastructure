@@ -152,6 +152,7 @@ class QuotaServiceTests(unittest.TestCase):
             with mock.patch.object(host, "MOUNT_PATH", mount_path), \
                  mock.patch.object(host, "PROJECT_ROOT", project_root), \
                  mock.patch.object(host, "_mount_record", return_value=("ext4", set(options))), \
+                 mock.patch.object(host, "_verify_backing_image"), \
                  mock.patch.object(host.os, "stat", side_effect=fixture_stat), \
                  mock.patch.object(host.fcntl, "ioctl", side_effect=fixture_ioctl):
                 host._verify_mount_and_project()
@@ -232,6 +233,8 @@ class QuotaServiceTests(unittest.TestCase):
 
     def test_status_is_read_only_when_reservations_are_unverified(self):
         service = host.QuotaService()
+        image_path = mock.Mock()
+        image_path.lstat.return_value = type("ImageStat", (), {"st_size": host.IMAGE_SIZE_BYTES, "st_blocks": host.IMAGE_SIZE_BYTES // 512})()
         fs = type("StatVfs", (), {"f_bavail": 100, "f_frsize": 4096, "f_blocks": 250_000})()
         config = {
             "protected_headroom_bytes": host.PROTECTED_HEADROOM_BYTES,
@@ -245,6 +248,7 @@ class QuotaServiceTests(unittest.TestCase):
              mock.patch.object(host, "_read_config", return_value=config), \
              mock.patch.object(host, "_read_state", return_value=(host.INITIAL_QUOTA_BYTES, [])), \
              mock.patch.object(host.os, "statvfs", return_value=fs), \
+             mock.patch.object(host, "IMAGE_PATH", image_path), \
              mock.patch.object(host, "_project_quota", return_value=(2_000, 300_000_000_000)), \
              mock.patch.object(host, "_set_project_hard_limit") as set_limit:
             status = service.status()
@@ -274,6 +278,8 @@ class QuotaServiceTests(unittest.TestCase):
 
     def test_status_never_raises_a_stricter_kernel_limit(self):
         service = host.QuotaService()
+        image_path = mock.Mock()
+        image_path.lstat.return_value = type("ImageStat", (), {"st_size": host.IMAGE_SIZE_BYTES, "st_blocks": host.IMAGE_SIZE_BYTES // 512})()
         fs = type("StatVfs", (), {"f_bavail": 100_000_000, "f_frsize": 4096, "f_blocks": 250_000_000})()
         config = {
             "protected_headroom_bytes": host.PROTECTED_HEADROOM_BYTES,
@@ -287,6 +293,7 @@ class QuotaServiceTests(unittest.TestCase):
              mock.patch.object(host, "_read_config", return_value=config), \
              mock.patch.object(host, "_read_state", return_value=(host.INITIAL_QUOTA_BYTES, [])), \
              mock.patch.object(host.os, "statvfs", return_value=fs), \
+             mock.patch.object(host, "IMAGE_PATH", image_path), \
              mock.patch.object(host, "_project_quota", return_value=(1_000, 1_024)), \
              mock.patch.object(host, "_set_project_hard_limit") as set_limit:
             status = service.status()

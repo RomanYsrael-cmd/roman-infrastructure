@@ -34,7 +34,11 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["container_network"], "roman-platform-romandrive")
         self.assertEqual(app["runtime"]["trusted_domain"], "roman-server.tailafb7a7.ts.net")
         self.assertEqual(app["runtime"]["storage_root"], "/srv/data/romandrive")
-        self.assertEqual(app["runtime"]["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
+        self.assertEqual(app["runtime"]["filesystem_uuid"], "4b49e434-9887-4cf0-a04c-4e97ed76f998")
+        self.assertEqual(app["runtime"]["backing_filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
+        self.assertEqual(app["runtime"]["storage_image_path"], "/srv/data/romandrive-storage.img")
+        self.assertEqual(app["runtime"]["storage_image_bytes"], 510_000_000_000)
+        self.assertTrue(app["runtime"]["private_pilot_without_offsite_backup"])
         self.assertEqual(app["runtime"]["storage_device_path"], "/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185")
         self.assertEqual(app["runtime"]["storage_read_bps"], 20000000)
         self.assertEqual(app["runtime"]["storage_write_bps"], 10000000)
@@ -68,6 +72,7 @@ class ApplicationRegistryTests(unittest.TestCase):
             ("unstable storage device", lambda item: item["runtime"].update(storage_device_path="/dev/sdd1")),
             ("unbounded storage rate", lambda item: item["runtime"].update(storage_write_bps=100000001)),
             ("wrong project", lambda item: item["runtime"].update(project_id=42043)),
+            ("invalid private pilot backup policy", lambda item: item["runtime"].update(private_pilot_without_offsite_backup="true")),
             ("wrong storage group", lambda item: item["runtime"].update(storage_gid=42046)),
             ("arbitrary broker socket", lambda item: item["runtime"].update(quota_broker_socket="/run/docker.sock")),
             ("wrong app FPM listener", lambda item: item["runtime"].update(app_fpm_port=18100)),
@@ -111,7 +116,7 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["nginx_site"]["listen_address"], "127.0.0.1")
         self.assertEqual(app["nginx_site"]["listen_port"], 18110)
         self.assertEqual(app["runtime"]["storage_root"], "/srv/data/romandrive")
-        self.assertEqual(app["runtime"]["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
+        self.assertEqual(app["runtime"]["filesystem_uuid"], "4b49e434-9887-4cf0-a04c-4e97ed76f998")
         self.assertEqual(app["runtime"]["container_resources"]["memory_mb"], 256)
         self.assertEqual(app["runtime"]["cron_resources"]["memory_mb"], 64)
         self.assertNotIn("automatic_release_operation", app)

@@ -53,7 +53,10 @@ PROVENANCE_OPERATIONS = frozenset({
 ROMANDRIVE_BACKUP_ADAPTER = Path("/usr/local/libexec/roman-platform/romandrive-backup")
 ROMANDRIVE_DB_INIT_SCRIPT = Path("/opt/roman-platform/controller/romandrive-db-init.sh")
 ROMANDRIVE_PROJECT_ROOT = Path("/srv/data/romandrive")
-ROMANDRIVE_DATA_MOUNT = Path("/srv/data")
+ROMANDRIVE_DATA_MOUNT = Path("/srv/data/romandrive")
+ROMANDRIVE_OUTER_MOUNT = Path("/srv/data")
+ROMANDRIVE_IMAGE_PATH = Path("/srv/data/romandrive-storage.img")
+ROMANDRIVE_IMAGE_SIZE_BYTES = 510_000_000_000
 ROMANDRIVE_NGINX_BODY_ROOT = Path("/srv/data/romandrive/work/nginx-body")
 ROMANDRIVE_ROUTE_FILE = Path("/etc/roman-platform/nginx/active-romandrive.conf")
 ROMANDRIVE_NGINX_SITE_FILE = Path("/etc/nginx/conf.d/roman-platform-app-romandrive.conf")
@@ -1177,29 +1180,44 @@ def _valid_romandrive_broker_status(response: Any, runtime: dict[str, Any]) -> b
 
 
 def _romandrive_mounted_storage_device(runtime: dict[str, Any], mount_source: Any) -> str:
-    expected_path = f"/dev/disk/by-uuid/{runtime.get('filesystem_uuid')}"
+    expected_path = f"/dev/disk/by-uuid/{runtime.get('backing_filesystem_uuid')}"
     device_path = runtime.get("storage_device_path")
     if device_path != expected_path or not isinstance(mount_source, str) or not mount_source:
-        raise DeploymentError("The RomanDrive I/O limit device is not bound to its registered filesystem UUID.")
+        raise DeploymentError("The RomanDrive I/O limit device is not bound to its registered backing HDD UUID.")
     try:
         resolved_device = Path(device_path).resolve(strict=True)
         resolved_mount = Path(mount_source).resolve(strict=True)
     except (OSError, RuntimeError) as exc:
-        raise DeploymentError("The RomanDrive filesystem device could not be resolved safely.") from exc
-    if resolved_device != resolved_mount:
-        raise DeploymentError("The RomanDrive I/O limit device does not match the mounted HDD block device.")
+        raise DeploymentError("The RomanDrive storage devices could not be resolved safely.") from exc
     try:
         device_info = resolved_device.stat()
+        mount_info = resolved_mount.stat()
+        outer_info = ROMANDRIVE_OUTER_MOUNT.stat()
+        image_info = ROMANDRIVE_IMAGE_PATH.lstat()
+        loop_backing = Path(
+            f"/sys/dev/block/{os.major(mount_info.st_rdev)}:{os.minor(mount_info.st_rdev)}/loop/backing_file"
+        ).read_text(encoding="utf-8").strip()
     except OSError as exc:
-        raise DeploymentError("The RomanDrive filesystem device could not be inspected safely.") from exc
-    if not stat.S_ISBLK(device_info.st_mode):
-        raise DeploymentError("The RomanDrive I/O limit device does not match the mounted HDD block device.")
+        raise DeploymentError("The RomanDrive backing image or block devices could not be inspected safely.") from exc
+    if (
+        not stat.S_ISBLK(device_info.st_mode)
+        or not stat.S_ISBLK(mount_info.st_mode)
+        or os.major(device_info.st_rdev) != os.major(outer_info.st_dev)
+        or os.minor(device_info.st_rdev) != os.minor(outer_info.st_dev)
+        or loop_backing != ROMANDRIVE_IMAGE_PATH.as_posix()
+        or not stat.S_ISREG(image_info.st_mode)
+        or image_info.st_uid != 0
+        or stat.S_IMODE(image_info.st_mode) != 0o600
+        or image_info.st_size != ROMANDRIVE_IMAGE_SIZE_BYTES
+        or image_info.st_blocks * 512 < image_info.st_size
+    ):
+        raise DeploymentError("The RomanDrive image is not the fixed fully allocated file on the registered HDD.")
     return device_path
 
 
 def _romandrive_storage_io_args(runtime: dict[str, Any], *, cron: bool = False) -> list[str]:
     device_path = runtime.get("storage_device_path")
-    if device_path != f"/dev/disk/by-uuid/{runtime.get('filesystem_uuid')}":
+    if device_path != f"/dev/disk/by-uuid/{runtime.get('backing_filesystem_uuid')}":
         raise DeploymentError("The RomanDrive storage I/O device is not the fixed UUID path.")
     prefix = "cron_storage_" if cron else "storage_"
     read_bps = runtime.get(prefix + "read_bps")
@@ -1215,7 +1233,7 @@ def _romandrive_storage_io_args(runtime: dict[str, Any], *, cron: bool = False) 
     ]
 
 
-def _romandrive_storage_directory_ready(path: Path, storage_gid: int) -> bool:
+def _romandrive_storage_directory_ready(path: Path, storage_gid: int, mode: int = 0o2770) -> bool:
     try:
         info = path.lstat()
     except OSError:
@@ -1224,7 +1242,7 @@ def _romandrive_storage_directory_ready(path: Path, storage_gid: int) -> bool:
         stat.S_ISDIR(info.st_mode)
         and info.st_uid == 0
         and info.st_gid == storage_gid
-        and stat.S_IMODE(info.st_mode) == 0o2770
+        and stat.S_IMODE(info.st_mode) == mode
     )
 
 
@@ -1249,9 +1267,9 @@ def require_stateful_web_storage(app: dict[str, Any]) -> dict[str, Any]:
     try:
         if root.resolve(strict=True) != root or not root.is_dir():
             raise DeploymentError("The RomanDrive project root is unavailable or non-canonical.")
-        if set(os.listdir(root)) != {"data", "work"}:
-            raise DeploymentError("The RomanDrive project root may contain only its data and work directories.")
-        for name in ("data", "work"):
+        if set(os.listdir(root)) != {"data", "lost+found", "work"}:
+            raise DeploymentError("The RomanDrive project root may contain only data, work, and lost+found.")
+        for name in ("data", "lost+found", "work"):
             child = root / name
             if child.is_symlink() or not child.is_dir() or child.resolve(strict=True) != child:
                 raise DeploymentError("The RomanDrive project data and work directories must already exist without symlinks.")
@@ -1260,6 +1278,8 @@ def require_stateful_web_storage(app: dict[str, Any]) -> dict[str, Any]:
             for directory in (root, root / "data", root / "work")
         ):
             raise DeploymentError("RomanDrive project directories are not owned by the fixed private storage group.")
+        if not _romandrive_storage_directory_ready(root / "lost+found", 0, 0o700):
+            raise DeploymentError("RomanDrive lost+found must remain inaccessible to the application identity.")
     except OSError as exc:
         raise DeploymentError("The RomanDrive project directories could not be verified.") from exc
     mounted = run_command(
@@ -1284,12 +1304,12 @@ def require_stateful_web_storage(app: dict[str, Any]) -> dict[str, Any]:
     _romandrive_mounted_storage_device(runtime, fs.get("source"))
     try:
         mount_device = ROMANDRIVE_DATA_MOUNT.stat().st_dev
-        for directory in (root, root / "data", root / "work"):
+        for directory in (root, root / "data", root / "work", root / "lost+found"):
             if directory.stat(follow_symlinks=False).st_dev != mount_device:
                 raise DeploymentError("RomanDrive project directories must stay on the registered HDD filesystem.")
     except OSError as exc:
         raise DeploymentError("The RomanDrive project filesystem identity could not be rechecked.") from exc
-    for directory in (root, root / "data", root / "work"):
+    for directory in (root, root / "data", root / "work", root / "lost+found"):
         result = run_command(["lsattr", "-p", "-d", "--", str(directory)], timeout=10, check=False)
         match = re.match(r"^\s*([0-9]+)\s+([A-Za-z-]+)\s+", result.stdout) if result.returncode == 0 else None
         if (
@@ -1327,6 +1347,13 @@ def _stateful_web_backup_preflight() -> None:
         or status.get("repository_available") is not True
     ):
         raise DeploymentError("The independent encrypted RomanDrive backup destination is not ready.")
+
+
+def _stateful_web_backup_gate(app: dict[str, Any]) -> None:
+    runtime = app.get("runtime")
+    if isinstance(runtime, dict) and runtime.get("private_pilot_without_offsite_backup") is True:
+        return
+    _stateful_web_backup_preflight()
 
 
 def _stateful_web_backup_snapshot(commit_sha: str) -> dict[str, str]:
@@ -3042,7 +3069,7 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
     stateful_web_recovery_required = profile == "stateful-web" and state.get("recovery_required") is True
     if profile == "stateful-web":
         require_stateful_web_storage(app)
-        _stateful_web_backup_preflight()
+        _stateful_web_backup_gate(app)
         _stateful_web_require_upload_guard()
     image = request["image"]
     with registry_session(app, request) as env:
@@ -3267,6 +3294,7 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
         "operation": "deploy-service", "outcome": "success", "profile": profile,
         "commit_sha": request["commit_sha"], "image": image,
         "workflow_run_id": request["release"]["run_id"], "actor": request["release"]["actor"],
+        "private_pilot_without_offsite_backup": runtime.get("private_pilot_without_offsite_backup") is True,
         "timestamp": timestamp,
     })
     metrics_warning = False

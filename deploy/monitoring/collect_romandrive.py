@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 OUTPUT = Path("/srv/apps/monitoring/textfile_collector/romandrive.prom")
 BROKER_SOCKET = "/run/roman-platform/romandrive-quota/broker.sock"
-EXPECTED_UUID = "dd635258-6475-4588-b5c5-5de99eeed185"
+EXPECTED_UUID = "4b49e434-9887-4cf0-a04c-4e97ed76f998"
 EXPECTED_PROJECT_ID = 42042
 EXPECTED_HEADROOM_BYTES = 100_000_000_000
 APPLICATION_HEALTH_URL = "http://127.0.0.1:18110/status.php"

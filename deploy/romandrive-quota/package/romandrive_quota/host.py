@@ -33,8 +33,12 @@ from .model import (
 )
 from .protocol import parse_request
 
-EXPECTED_UUID = "dd635258-6475-4588-b5c5-5de99eeed185"
-MOUNT_PATH = Path("/srv/data")
+EXPECTED_UUID = "4b49e434-9887-4cf0-a04c-4e97ed76f998"
+OUTER_FILESYSTEM_UUID = "dd635258-6475-4588-b5c5-5de99eeed185"
+OUTER_MOUNT_PATH = Path("/srv/data")
+IMAGE_PATH = Path("/srv/data/romandrive-storage.img")
+IMAGE_SIZE_BYTES = 510_000_000_000
+MOUNT_PATH = Path("/srv/data/romandrive")
 PROJECT_ROOT = Path("/srv/data/romandrive")
 PROJECT_ID = 42042
 CONFIG_PATH = Path("/etc/roman-platform/romandrive/quota.json")
@@ -169,6 +173,7 @@ def _verify_mount_and_project() -> None:
         raise BrokerError("project root is not canonical")
     if os.major(block_stat.st_rdev) != os.major(mount_stat.st_dev) or os.minor(block_stat.st_rdev) != os.minor(mount_stat.st_dev):
         raise BrokerError("filesystem UUID does not match the mounted project filesystem")
+    _verify_backing_image(mount_stat)
     if project_stat.st_dev != mount_stat.st_dev or project_stat.st_uid != 0:
         raise BrokerError("project root ownership or filesystem differs from policy")
     try:
@@ -183,6 +188,31 @@ def _verify_mount_and_project() -> None:
         raise BrokerError("project ID/inheritance could not be verified") from exc
     if project_id != PROJECT_ID or not (xflags & FS_XFLAG_PROJINHERIT):
         raise BrokerError("project root ID or inheritance flag does not match policy")
+
+
+def _verify_backing_image(mount_stat: os.stat_result) -> None:
+    """Ensure the project filesystem is the fixed, fully allocated image on the HDD."""
+    try:
+        outer_block = os.stat(Path("/dev/disk/by-uuid") / OUTER_FILESYSTEM_UUID, follow_symlinks=True)
+        outer_stat = os.stat(OUTER_MOUNT_PATH, follow_symlinks=False)
+        image_stat = IMAGE_PATH.lstat()
+        sysfs_backing = Path(
+            f"/sys/dev/block/{os.major(mount_stat.st_dev)}:{os.minor(mount_stat.st_dev)}/loop/backing_file"
+        )
+        backing_path = Path(sysfs_backing.read_text(encoding="utf-8").strip())
+    except OSError as exc:
+        raise BrokerError("the fixed RomanDrive backing image could not be verified") from exc
+    if (
+        os.major(outer_block.st_rdev) != os.major(outer_stat.st_dev)
+        or os.minor(outer_block.st_rdev) != os.minor(outer_stat.st_dev)
+        or backing_path != IMAGE_PATH
+        or not stat.S_ISREG(image_stat.st_mode)
+        or image_stat.st_uid != 0
+        or stat.S_IMODE(image_stat.st_mode) != 0o600
+        or image_stat.st_size != IMAGE_SIZE_BYTES
+        or image_stat.st_blocks * 512 < image_stat.st_size
+    ):
+        raise BrokerError("the RomanDrive image is not fully allocated on its registered HDD")
 
 
 def _call_quotactl(operation: int, dqblk: Dqblk) -> None:
@@ -497,6 +527,9 @@ class QuotaService:
             return fs, result_value, available_bytes, physical_hard_limit_bytes(used, physical_ceiling), physical_ceiling
 
         fs, result, available, expected_limit, safe_physical_total = snapshot()
+        outer_fs = os.statvfs(OUTER_MOUNT_PATH)
+        image_info = IMAGE_PATH.lstat()
+        outer_available = int(outer_fs.f_bavail) * int(outer_fs.f_frsize)
         limit_matches = hard_limit == expected_limit
         writes_blocked = result.writes_blocked or not limit_matches
         return {
@@ -508,6 +541,11 @@ class QuotaService:
             "kernel_limit_matches_effective": limit_matches,
             "filesystem_capacity_bytes": int(fs.f_blocks) * int(fs.f_frsize),
             "filesystem_available_bytes": available,
+            "outer_filesystem_capacity_bytes": int(outer_fs.f_blocks) * int(outer_fs.f_frsize),
+            "outer_filesystem_available_bytes": outer_available,
+            "backing_image_bytes": int(image_info.st_size),
+            "backing_image_allocated_bytes": int(image_info.st_blocks) * 512,
+            "outer_headroom_ok": outer_available >= PROTECTED_HEADROOM_BYTES,
             "project_usage_bytes": used,
             "kernel_hard_limit_bytes": hard_limit,
             "expected_kernel_hard_limit_bytes": expected_limit,

@@ -923,7 +923,10 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             "runtime": {
                 "network": "roman-platform-romandrive",
                 "database_network": "roman-platform-romandrive-database",
-                "filesystem_uuid": "dd635258-6475-4588-b5c5-5de99eeed185",
+                "filesystem_uuid": "4b49e434-9887-4cf0-a04c-4e97ed76f998",
+                "backing_filesystem_uuid": "dd635258-6475-4588-b5c5-5de99eeed185",
+                "storage_image_path": "/srv/data/romandrive-storage.img",
+                "storage_image_bytes": 510000000000,
                 "storage_device_path": "/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185",
                 "cron_storage_read_bps": 10000000,
                 "cron_storage_write_bps": 5000000,
@@ -985,6 +988,15 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                  mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 0, json.dumps(changed), "")):
                 with self.assertRaisesRegex(deploy.DeploymentError, "destination is not ready"):
                     deploy._stateful_web_backup_preflight()
+
+    def test_only_explicit_private_pilot_policy_skips_the_offsite_backup_gate(self):
+        with mock.patch.object(deploy, "_stateful_web_backup_preflight") as preflight:
+            deploy._stateful_web_backup_gate({"runtime": {"private_pilot_without_offsite_backup": True}})
+            preflight.assert_not_called()
+            deploy._stateful_web_backup_gate({"runtime": {"private_pilot_without_offsite_backup": False}})
+            preflight.assert_called_once_with()
+            deploy._stateful_web_backup_gate({"runtime": {}})
+            self.assertEqual(preflight.call_count, 2)
 
     def test_romandrive_broker_status_allows_safe_read_only_state_and_rejects_invalid_limits(self):
         app = self.app("romandrive")
@@ -1077,8 +1089,9 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory(prefix="romandrive-project-", dir="D:\\CodexTemp") as tmp:
             mount = Path(tmp) / "data-mount"
-            root = mount / "romandrive"
+            root = mount
             (root / "data").mkdir(parents=True)
+            (root / "lost+found").mkdir()
             (root / "work").mkdir()
             app["runtime"]["storage_root"] = str(root)
             findmnt = subprocess.CompletedProcess([], 0, json.dumps({"filesystems": [{
@@ -1099,7 +1112,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                  mock.patch.object(deploy, "run_command", side_effect=command) as run, \
                  mock.patch.object(deploy, "_romandrive_broker_status", return_value=quota_status):
                 self.assertEqual(deploy.require_stateful_web_storage(app), quota_status)
-            self.assertEqual(run.call_count, 4)
+            self.assertEqual(run.call_count, 5)
 
             wrong_fs = subprocess.CompletedProcess([], 0, json.dumps({"filesystems": [{
                 "target": str(mount), "uuid": "00000000-0000-0000-0000-000000000000",
@@ -1115,20 +1128,44 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                     deploy.require_stateful_web_storage(app)
             broker.assert_not_called()
 
-    def test_romandrive_io_limits_use_the_registered_uuid_block_device(self):
+    def test_romandrive_io_limits_use_the_registered_outer_hdd_after_image_verification(self):
         runtime = self.app("romandrive")["runtime"]
         expected_path = "/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185"
-        device_status = SimpleNamespace(st_mode=stat.S_IFBLK)
-        with mock.patch.object(Path, "resolve", side_effect=[Path("/dev/sdd1"), Path("/dev/sdd1")]), \
-             mock.patch.object(Path, "stat", return_value=device_status):
-            self.assertEqual(deploy._romandrive_mounted_storage_device(runtime, "/dev/sdd1"), expected_path)
-        with mock.patch.object(Path, "resolve", side_effect=[Path("/dev/sdd1"), Path("/dev/sde1")]):
-            with self.assertRaisesRegex(deploy.DeploymentError, "does not match the mounted HDD"):
-                deploy._romandrive_mounted_storage_device(runtime, "/dev/sde1")
-        with mock.patch.object(Path, "resolve", side_effect=[Path("/dev/sdd1"), Path("/dev/sdd1")]), \
-             mock.patch.object(Path, "stat", return_value=SimpleNamespace(st_mode=stat.S_IFREG)):
-            with self.assertRaisesRegex(deploy.DeploymentError, "does not match the mounted HDD"):
-                deploy._romandrive_mounted_storage_device(runtime, "/dev/sdd1")
+        image_device_number = 712
+        outer_device_number = 801
+        majors = {image_device_number: 7, outer_device_number: 8}
+        minors = {image_device_number: 12, outer_device_number: 1}
+        device_status = SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=outer_device_number)
+        mount_status = SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=image_device_number)
+        outer_status = SimpleNamespace(st_dev=outer_device_number)
+        image_status = SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o600, st_uid=0,
+            st_size=510_000_000_000, st_blocks=1_000_000_000,
+        )
+        with mock.patch.object(Path, "resolve", side_effect=[Path("/dev/sdd1"), Path("/dev/loop12")]), \
+             mock.patch.object(Path, "stat", side_effect=[device_status, mount_status, outer_status]), \
+             mock.patch.object(Path, "lstat", return_value=image_status), \
+             mock.patch.object(Path, "read_text", return_value="/srv/data/romandrive-storage.img"), \
+             mock.patch.object(deploy.os, "major", side_effect=majors.__getitem__, create=True), \
+             mock.patch.object(deploy.os, "minor", side_effect=minors.__getitem__, create=True):
+            self.assertEqual(deploy._romandrive_mounted_storage_device(runtime, "/dev/loop12"), expected_path)
+        with mock.patch.object(Path, "resolve", side_effect=[Path("/dev/sdd1"), Path("/dev/loop12")]), \
+             mock.patch.object(Path, "stat", side_effect=[device_status, mount_status, outer_status]), \
+             mock.patch.object(Path, "lstat", return_value=image_status), \
+             mock.patch.object(Path, "read_text", return_value="/srv/data/other.img"), \
+             mock.patch.object(deploy.os, "major", side_effect=majors.__getitem__, create=True), \
+             mock.patch.object(deploy.os, "minor", side_effect=minors.__getitem__, create=True):
+            with self.assertRaisesRegex(deploy.DeploymentError, "fixed fully allocated file"):
+                deploy._romandrive_mounted_storage_device(runtime, "/dev/loop12")
+        with mock.patch.object(Path, "resolve", side_effect=[Path("/dev/sdd1"), Path("/dev/loop12")]), \
+             mock.patch.object(Path, "stat", side_effect=[device_status, mount_status, outer_status]), \
+             mock.patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_uid=0,
+                 st_size=510_000_000_000, st_blocks=1_000_000_000)), \
+             mock.patch.object(Path, "read_text", return_value="/srv/data/romandrive-storage.img"), \
+             mock.patch.object(deploy.os, "major", side_effect=majors.__getitem__, create=True), \
+             mock.patch.object(deploy.os, "minor", side_effect=minors.__getitem__, create=True):
+            with self.assertRaisesRegex(deploy.DeploymentError, "fixed fully allocated file"):
+                deploy._romandrive_mounted_storage_device(runtime, "/dev/loop12")
         self.assertEqual(
             deploy._romandrive_storage_io_args(runtime),
             ["--device-read-bps", f"{expected_path}:20000000", "--device-write-bps", f"{expected_path}:10000000"],

@@ -615,6 +615,7 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or isinstance(web_http_port, bool)
             or runtime.get("web_resources") != {"cpu_cores": 0.05, "memory_mb": 48, "pids_limit": 12}
             or runtime.get("backup_adapter") != "external-encrypted-restic"
+            or not isinstance(runtime.get("private_pilot_without_offsite_backup"), bool)
             or mount != "/srv/data/romandrive"
             or runtime.get("storage_container_path") != "/var/lib/romandrive"
             or runtime.get("nginx_body_root") != "/srv/data/romandrive/work/nginx-body"
@@ -623,7 +624,10 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or html_container_path != "/var/www/html"
             or config_root != "/srv/apps/romandrive/config"
             or runtime.get("config_container_path") != "/var/www/html/config"
-            or runtime.get("filesystem_uuid") != "dd635258-6475-4588-b5c5-5de99eeed185"
+            or runtime.get("filesystem_uuid") != "4b49e434-9887-4cf0-a04c-4e97ed76f998"
+            or runtime.get("backing_filesystem_uuid") != "dd635258-6475-4588-b5c5-5de99eeed185"
+            or runtime.get("storage_image_path") != "/srv/data/romandrive-storage.img"
+            or runtime.get("storage_image_bytes") != 510_000_000_000
             or runtime.get("storage_device_path") != "/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185"
             or runtime.get("storage_read_bps") != 20000000
             or runtime.get("storage_write_bps") != 10000000

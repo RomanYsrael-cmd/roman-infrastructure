@@ -19,6 +19,7 @@ TASKS = {
     if isinstance(task, dict) and task.get("name")
 }
 BROKER = ROOT / "deploy" / "romandrive-quota"
+STORAGE = ROOT / "deploy" / "romandrive-storage"
 
 
 class RomanDriveQuotaProvisioningTests(unittest.TestCase):
@@ -52,7 +53,11 @@ class RomanDriveQuotaProvisioningTests(unittest.TestCase):
             "Inspect the Roman Platform helper directory before RomanDrive provisioning",
             "Require an existing root-owned Roman Platform helper directory",
             "Install the fixed RomanDrive storage provisioner",
-            "Initialize only the fixed RomanDrive project directories",
+            "Install the fixed RomanDrive image provisioner",
+            "Prepare or verify the fully allocated RomanDrive storage image",
+            "Install the fixed RomanDrive image mount unit",
+            "Reload systemd and mount the fixed RomanDrive image",
+            "Initialize the fixed RomanDrive project and initial quota",
             "Read the fixed RomanDrive project attributes",
             "Require project ID 42042 and inheritance on every RomanDrive directory",
         ):
@@ -62,12 +67,10 @@ class RomanDriveQuotaProvisioningTests(unittest.TestCase):
     def test_activation_validates_fixed_filesystem_project_and_inheritance(self):
         mount = TASKS["Read the RomanDrive HDD mount identity before broker activation"]
         self.assertEqual(mount["ansible.builtin.command"]["argv"][-2:], ["--target", "/srv/data"])
-        mount_assertions = TASKS["Require the exact ext4 HDD and active project-quota mount option"]["ansible.builtin.assert"]["that"]
+        mount_assertions = TASKS["Require the exact ext4 backing HDD identity"]["ansible.builtin.assert"]["that"]
         joined = " ".join(mount_assertions)
         self.assertIn("dd635258-6475-4588-b5c5-5de99eeed185", joined)
         self.assertIn("'ext4'", joined)
-        self.assertIn("prjquota", joined)
-        self.assertIn("pquota", joined)
         storage_group_lookup = TASKS["Inspect the fixed RomanDrive storage group ID"]["ansible.builtin.command"]
         self.assertEqual(storage_group_lookup["argv"], ["getent", "group", "42045"])
         storage_group = TASKS["Create the fixed RomanDrive storage group"]["ansible.builtin.group"]
@@ -80,29 +83,56 @@ class RomanDriveQuotaProvisioningTests(unittest.TestCase):
         self.assertEqual(install["owner"], "root")
         self.assertEqual(install["group"], "root")
         self.assertEqual(install["mode"], "0750")
-        initialize = TASKS["Initialize only the fixed RomanDrive project directories"]
+        initialize = TASKS["Initialize the fixed RomanDrive project and initial quota"]
         self.assertEqual(initialize["ansible.builtin.command"]["argv"], ["/opt/roman-platform/bin/romandrive-storage-provisioner"])
         self.assertEqual(initialize["changed_when"], "romandrive_storage_initialize.stdout == 'changed'")
         attributes = TASKS["Read the fixed RomanDrive project attributes"]
         self.assertEqual(attributes["ansible.builtin.command"]["argv"], ["lsattr", "-d", "-p", "--", "{{ item }}"])
-        self.assertEqual(attributes["loop"], ["/srv/data/romandrive", "/srv/data/romandrive/data", "/srv/data/romandrive/work"])
+        self.assertEqual(attributes["loop"], [
+            "/srv/data/romandrive", "/srv/data/romandrive/data",
+            "/srv/data/romandrive/work", "/srv/data/romandrive/lost+found",
+        ])
         project_assertions = TASKS["Require project ID 42042 and inheritance on every RomanDrive directory"]["ansible.builtin.assert"]["that"]
         self.assertIn("item.stdout.split()[0] == '42042'", project_assertions)
         self.assertIn("'P' in item.stdout.split()[1]", project_assertions)
+        image_provision = TASKS["Prepare or verify the fully allocated RomanDrive storage image"]["ansible.builtin.command"]
+        self.assertEqual(image_provision["argv"], ["/opt/roman-platform/bin/romandrive-storage-image-provisioner"])
+        mount_unit = (STORAGE / "srv-data-romandrive.mount").read_text(encoding="utf-8")
+        self.assertIn("What=/srv/data/romandrive-storage.img", mount_unit)
+        self.assertIn("Where=/srv/data/romandrive", mount_unit)
+        self.assertIn("Options=loop,prjquota,nosuid,nodev", mount_unit)
+        self.assertNotIn("/dev/sdd", mount_unit)
+
+    def test_storage_image_is_preallocated_fixed_and_non_destructive(self):
+        source = (STORAGE / "provision_image.py").read_text(encoding="utf-8")
+        for required in (
+            "os.posix_fallocate(fd, 0, IMAGE_SIZE_BYTES)",
+            "_verify_mounted_image(mounted_image)",
+            '"--mountpoint", str(IMAGE_MOUNTPOINT)',
+            "st_blocks * 512 < info.st_size",
+            "510_000_000_000",
+            "100_000_000_000",
+            "os.link(IMAGE_STAGING_PATH, IMAGE_PATH, follow_symlinks=False)",
+            "Existing data at the RomanDrive mount point will not be hidden.",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        self.assertNotIn("unlink(IMAGE_PATH)", source)
+        storage_source = (STORAGE / "provision.py").read_text(encoding="utf-8")
+        self.assertIn("INITIAL_QUOTA_BYTES = 300_000_000_000", storage_source)
+        self.assertIn("QUOTA_STATE_PATH.exists() or QUOTA_STATE_PATH.is_symlink()", storage_source)
+        self.assertIn("EMPTY_PROJECT_TOLERANCE_BYTES", storage_source)
 
     def test_policy_starts_fail_closed_and_existing_policy_is_not_overwritten(self):
         policy = json.loads((BROKER / "quota.example.json").read_text(encoding="utf-8"))
-        self.assertEqual(policy["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
+        self.assertEqual(policy["filesystem_uuid"], "4b49e434-9887-4cf0-a04c-4e97ed76f998")
         self.assertEqual(policy["project_root"], "/srv/data/romandrive")
         self.assertEqual(policy["project_id"], 42042)
         self.assertEqual(policy["protected_headroom_bytes"], 100_000_000_000)
-        self.assertFalse(policy["reservation_coverage_verified"])
-        for key in (
-            "non_romandrive_reserved_growth_bytes",
-            "pending_unallocated_upload_reservations_bytes",
-            "operational_safety_margin_bytes",
-        ):
-            self.assertIsNone(policy[key])
+        self.assertTrue(policy["reservation_coverage_verified"])
+        self.assertEqual(policy["non_romandrive_reserved_growth_bytes"], 0)
+        self.assertEqual(policy["pending_unallocated_upload_reservations_bytes"], 0)
+        self.assertEqual(policy["operational_safety_margin_bytes"], 10_000_000_000)
         task = TASKS["Create the default fail-closed RomanDrive quota policy only when absent"]
         self.assertEqual(task["ansible.builtin.copy"]["force"], "false")
         installed = TASKS["Install the fixed RomanDrive quota broker package"]["ansible.builtin.copy"]
