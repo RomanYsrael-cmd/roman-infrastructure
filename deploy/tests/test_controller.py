@@ -1066,8 +1066,15 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             }
             with mock.patch.object(deploy, "_romandrive_broker_status", return_value=status):
                 self.assertTrue(deploy._stateful_web_bounded_private_pilot_rollout_allowed(app, state))
+                failed_pilot_state = {
+                    **state,
+                    "previous": {"app_id": "romandrive", "profile": "stateful-web", "commit_sha": "b" * 40},
+                    "recovery_required": True,
+                }
+                self.assertTrue(deploy._stateful_web_bounded_private_pilot_rollout_allowed(app, failed_pilot_state))
                 status["project_usage_bytes"] += 1
                 self.assertFalse(deploy._stateful_web_bounded_private_pilot_rollout_allowed(app, state))
+                self.assertFalse(deploy._stateful_web_bounded_private_pilot_rollout_allowed(app, failed_pilot_state))
                 status["project_usage_bytes"] -= 1
                 status["active_upload_reservation_count"] = 1
                 self.assertFalse(deploy._stateful_web_bounded_private_pilot_rollout_allowed(app, state))

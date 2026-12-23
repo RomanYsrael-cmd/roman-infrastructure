@@ -1430,8 +1430,10 @@ def _stateful_web_bounded_private_pilot_rollout_allowed(
 ) -> bool:
     """Permit a tiny, live private pilot to receive code updates before off-host backup exists.
 
-    This does not provide disaster recovery. Once RomanDrive project usage exceeds
-    the fixed 1 MB pilot bound, an independent encrypted backup destination is
+    This does not provide disaster recovery. It also permits recovery from a
+    failed private-pilot rollout while the project remains within the same fixed
+    1 MB bound and the quota broker confirms there are no outstanding writes.
+    Once usage exceeds that bound, an independent encrypted backup destination is
     required before another stateful-web release can replace the active instance.
     """
     runtime = app.get("runtime")
@@ -1441,7 +1443,6 @@ def _stateful_web_bounded_private_pilot_rollout_allowed(
         or app.get("deployment_profile") != "stateful-web"
         or not isinstance(runtime, dict)
         or runtime.get("private_pilot_without_offsite_backup") is not True
-        or state.get("recovery_required") is True
         or not isinstance(active, dict)
         or active.get("app_id") != "romandrive"
         or active.get("profile") != "stateful-web"
