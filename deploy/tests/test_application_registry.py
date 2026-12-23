@@ -108,7 +108,13 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["app_id"], "romandrive")
         self.assertEqual(app["deployment_profile"], "stateful-web")
         self.assertEqual(app["runtime"]["trusted_domain"], "roman-server.tailafb7a7.ts.net")
-        self.assertEqual(app["allowed_platform_shas"], ["23911b5267483dc7eaf75183e4da90388edb0e73"])
+        self.assertEqual(
+            app["allowed_platform_shas"],
+            [
+                "23911b5267483dc7eaf75183e4da90388edb0e73",
+                "79ce1ace7c44a5bda9e8bf034a6f166b68fdde74",
+            ],
+        )
         self.assertEqual(app["resources"], {"cpu_cores": 0.5, "memory_mb": 512, "pids_limit": 128})
         self.assertFalse(app["container_publish"])
         self.assertEqual(app["network_subnet"], "172.30.76.0/24")
