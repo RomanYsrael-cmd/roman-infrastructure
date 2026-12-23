@@ -1386,6 +1386,7 @@ def _stateful_web_database_env(app: dict[str, Any]) -> tuple[Path, Path]:
     if app_env is None:
         raise DeploymentError("RomanDrive application database settings are unavailable.")
     app_values = _env_file_values(app_env)
+    expected_domain = runtime.get("trusted_domain")
     expected_app_values = {
         "POSTGRES_HOST": database["container_name"],
         "POSTGRES_DB": database["database_name"],
@@ -1399,8 +1400,9 @@ def _stateful_web_database_env(app: dict[str, Any]) -> tuple[Path, Path]:
     }
     trusted_domain = app_values.get("ROMANDRIVE_TRUSTED_DOMAIN")
     if (
-        not isinstance(trusted_domain, str)
-        or ROMANDRIVE_TRUSTED_DOMAIN_RE.fullmatch(trusted_domain) is None
+        not isinstance(expected_domain, str)
+        or ROMANDRIVE_TRUSTED_DOMAIN_RE.fullmatch(expected_domain) is None
+        or trusted_domain != expected_domain
         or app_values.get("NEXTCLOUD_TRUSTED_DOMAINS") != trusted_domain
         or app_values.get("ROMANDRIVE_TRUSTED_DOMAIN") != trusted_domain
         or set(app_values) != set(expected_app_values) | {"NEXTCLOUD_TRUSTED_DOMAINS", "ROMANDRIVE_TRUSTED_DOMAIN"}

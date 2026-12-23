@@ -457,8 +457,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                  "NEXTCLOUD_ADMIN_USER_FILE": "/run/secrets/romandrive_admin_user",
                  "NEXTCLOUD_ADMIN_PASSWORD_FILE": "/run/secrets/romandrive_admin_password",
                  "NEXTCLOUD_DATA_DIR": "/var/lib/romandrive/data",
-                 "NEXTCLOUD_TRUSTED_DOMAINS": "romandrive.example.invalid",
-                 "ROMANDRIVE_TRUSTED_DOMAIN": "romandrive.example.invalid",
+                 "NEXTCLOUD_TRUSTED_DOMAINS": "roman-server.tailafb7a7.ts.net",
+                 "ROMANDRIVE_TRUSTED_DOMAIN": "roman-server.tailafb7a7.ts.net",
                  "ROMANDRIVE_TRUSTED_PROXY": "172.30.76.1",
                  "ROMANDRIVE_OVERWRITE_PROTOCOL": "https",
              }), \
@@ -508,8 +508,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             "NEXTCLOUD_ADMIN_USER_FILE": "/run/secrets/romandrive_admin_user",
             "NEXTCLOUD_ADMIN_PASSWORD_FILE": "/run/secrets/romandrive_admin_password",
             "NEXTCLOUD_DATA_DIR": "/var/lib/romandrive/data",
-            "NEXTCLOUD_TRUSTED_DOMAINS": "romandrive.example.invalid",
-            "ROMANDRIVE_TRUSTED_DOMAIN": "romandrive.example.invalid",
+            "NEXTCLOUD_TRUSTED_DOMAINS": "roman-server.tailafb7a7.ts.net",
+            "ROMANDRIVE_TRUSTED_DOMAIN": "roman-server.tailafb7a7.ts.net",
             "ROMANDRIVE_TRUSTED_PROXY": "172.30.76.1",
             "ROMANDRIVE_OVERWRITE_PROTOCOL": "https",
         }
@@ -529,6 +529,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertEqual(call_with(app_env), (Path("/safe/runtime.env"), Path("/safe/postgres.env")))
         for key, value in (
             ("ROMANDRIVE_TRUSTED_DOMAIN", "https://evil.example"),
+            ("ROMANDRIVE_TRUSTED_DOMAIN", "drive.example.invalid"),
             ("NEXTCLOUD_TRUSTED_DOMAINS", "other.example"),
             ("ROMANDRIVE_TRUSTED_PROXY", "0.0.0.0"),
             ("ROMANDRIVE_OVERWRITE_PROTOCOL", "http"),
@@ -549,10 +550,10 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
     def test_romandrive_readiness_uses_the_allowlisted_private_host_and_https(self):
         app = self.app("romandrive")
         with mock.patch.object(deploy, "_stateful_web_database_env", return_value=(Path("/safe/runtime.env"), Path("/safe/db.env"))), \
-             mock.patch.object(deploy, "_env_file_values", return_value={"ROMANDRIVE_TRUSTED_DOMAIN": "drive.example.invalid"}):
+             mock.patch.object(deploy, "_env_file_values", return_value={"ROMANDRIVE_TRUSTED_DOMAIN": "roman-server.tailafb7a7.ts.net"}):
             headers = deploy._stateful_web_readiness_headers(app)
         self.assertEqual(headers, {
-            "Host": "drive.example.invalid", "X-Forwarded-Proto": "https", "X-Forwarded-For": "127.0.0.1",
+            "Host": "roman-server.tailafb7a7.ts.net", "X-Forwarded-Proto": "https", "X-Forwarded-For": "127.0.0.1",
         })
 
     def test_romandrive_active_container_identity_rejects_ports_and_extra_networks(self):

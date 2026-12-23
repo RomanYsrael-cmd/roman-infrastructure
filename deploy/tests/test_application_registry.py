@@ -32,6 +32,7 @@ class ApplicationRegistryTests(unittest.TestCase):
         validate_application("romandrive", app)
         self.assertEqual(app["strategy"], "maintenance")
         self.assertEqual(app["container_network"], "roman-platform-romandrive")
+        self.assertEqual(app["runtime"]["trusted_domain"], "roman-server.tailafb7a7.ts.net")
         self.assertEqual(app["runtime"]["storage_root"], "/srv/data/romandrive")
         self.assertEqual(app["runtime"]["filesystem_uuid"], "dd635258-6475-4588-b5c5-5de99eeed185")
         self.assertEqual(app["runtime"]["storage_device_path"], "/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185")
@@ -71,6 +72,7 @@ class ApplicationRegistryTests(unittest.TestCase):
             ("arbitrary broker socket", lambda item: item["runtime"].update(quota_broker_socket="/run/docker.sock")),
             ("wrong app FPM listener", lambda item: item["runtime"].update(app_fpm_port=18100)),
             ("wrong web address", lambda item: item["runtime"].update(web_ip="172.30.76.9")),
+            ("wrong trusted domain", lambda item: item["runtime"].update(trusted_domain="drive.example.invalid")),
             ("wrong web resource limit", lambda item: item["runtime"]["web_resources"].update(memory_mb=512)),
             ("wrong Nginx temp root", lambda item: item["runtime"].update(nginx_body_root="/srv/data/other")),
             ("wrong app address", lambda item: item["runtime"].update(app_ip="172.30.76.1")),
@@ -100,6 +102,7 @@ class ApplicationRegistryTests(unittest.TestCase):
         app = self.platform["applications"]["romandrive"]
         self.assertEqual(app["app_id"], "romandrive")
         self.assertEqual(app["deployment_profile"], "stateful-web")
+        self.assertEqual(app["runtime"]["trusted_domain"], "roman-server.tailafb7a7.ts.net")
         self.assertEqual(app["allowed_platform_shas"], ["23911b5267483dc7eaf75183e4da90388edb0e73"])
         self.assertEqual(app["resources"], {"cpu_cores": 0.5, "memory_mb": 512, "pids_limit": 128})
         self.assertFalse(app["container_publish"])

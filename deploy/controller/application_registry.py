@@ -17,6 +17,7 @@ PROFILES = frozenset({
 HTTP_PROFILES = frozenset({"static-web", "backend-api"})
 STACK_PROFILES = frozenset({"full-stack", "multi-container"})
 STATEFUL_WEB_PROFILE = "stateful-web"
+ROMANDRIVE_TRUSTED_DOMAIN = "roman-server.tailafb7a7.ts.net"
 SERVICE_PROFILES = frozenset({"worker", "scheduled-job", "stateful-service", "stateful-web", "game-server"})
 ROUTE_PROFILES = HTTP_PROFILES | STACK_PROFILES | {STATEFUL_WEB_PROFILE}
 MIGRATION_SCRIPT = re.compile(r"V(?P<version>[0-9]+(?:[._][0-9]+)*)__([A-Za-z0-9]+(?:[ _][A-Za-z0-9]+)*)\.sql\Z")
@@ -595,6 +596,7 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             app_id != "romandrive"
             or not isinstance(runtime, dict)
             or runtime.get("health") != "docker-healthcheck"
+            or runtime.get("trusted_domain") != ROMANDRIVE_TRUSTED_DOMAIN
             or runtime.get("network") != "roman-platform-romandrive"
             or runtime.get("database_network") != "roman-platform-romandrive-database"
             or app.get("container_network") != "roman-platform-romandrive"

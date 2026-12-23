@@ -1469,6 +1469,7 @@
       "state_file": "/srv/apps/romandrive/state/romandrive.json",
       "runtime": {
         "health": "docker-healthcheck",
+        "trusted_domain": "roman-server.tailafb7a7.ts.net",
         "network": "roman-platform-romandrive",
         "database_network": "roman-platform-romandrive-database",
         "network_subnet": "172.30.76.0/24",
