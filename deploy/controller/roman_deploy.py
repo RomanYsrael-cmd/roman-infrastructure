@@ -613,6 +613,16 @@ def _verify_image(image: str, request: dict[str, Any], app: dict[str, Any], env:
     )
 
 
+def _docker_network_not_found(output: str, name: str) -> bool:
+    """Recognize only Docker's explicit missing-network responses for the requested name."""
+    escaped_name = re.escape(name)
+    patterns = (
+        rf"\bno such network(?:\s*:\s*|\s+)[\"']?{escaped_name}[\"']?(?:\W|$)",
+        rf"\bnetwork\s+[\"']?{escaped_name}[\"']?\s+not found(?:\W|$)",
+    )
+    return any(re.search(pattern, output, re.IGNORECASE) is not None for pattern in patterns)
+
+
 def preflight(app: dict[str, Any], *, capacity_checks: bool = True, memory_check: bool = True) -> None:
     require_storage_mounts(app)
     stateful_web = app.get("deployment_profile") == "stateful-web"
@@ -667,7 +677,7 @@ def preflight(app: dict[str, Any], *, capacity_checks: bool = True, memory_check
                 or gateways != ["172.30.76.1"]
             ):
                 raise DeploymentError("The existing RomanDrive bridge does not match its private registered identity.")
-        elif "no such network" not in (inspected.stderr + inspected.stdout).lower():
+        elif not _docker_network_not_found(inspected.stderr + inspected.stdout, network):
             raise DeploymentError("The RomanDrive private bridge could not be inspected safely.")
         network = None
     if network_mode == "host":
@@ -2348,7 +2358,7 @@ def _ensure_stateful_web_bridge(
             details = json.loads(inspected.stdout.strip())
         except json.JSONDecodeError as exc:
             raise DeploymentError("The RomanDrive network identity could not be verified.") from exc
-    elif "no such network" in (inspected.stderr + inspected.stdout).lower():
+    elif _docker_network_not_found(inspected.stderr + inspected.stdout, name):
         create = ["docker", "network", "create", "--driver", "bridge"]
         if internal:
             create.append("--internal")
@@ -2415,7 +2425,7 @@ def _service_network(app: dict[str, Any]) -> None:
         if not isinstance(labels, dict) or labels.get("roman.platform.app") != app["app_id"]:
             raise DeploymentError("The configured application network is not owned by this application.")
         return
-    if "no such network" not in (inspected.stderr + inspected.stdout).lower():
+    if not _docker_network_not_found(inspected.stderr + inspected.stdout, network):
         raise DeploymentError("The configured application network could not be inspected.")
     create = ["docker", "network", "create", "--driver", "bridge"]
     create.extend([
