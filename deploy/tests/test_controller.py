@@ -725,8 +725,10 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         path = Path("C:/fixed/romandrive-network-guard.py")
         safe_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o750, st_uid=0)
         calls = []
+        timeouts = []
         def command(args, **kwargs):
             calls.append(args)
+            timeouts.append(kwargs.get("timeout"))
             return subprocess.CompletedProcess(args, 0, "", "")
 
         with mock.patch.object(deploy, "ROMANDRIVE_UPLOAD_GUARD_SCRIPT", path), \
@@ -735,6 +737,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
              mock.patch.object(deploy, "run_command", side_effect=command):
             deploy._stateful_web_apply_upload_guard()
         self.assertEqual(calls[2], ["systemctl", "start", deploy.ROMANDRIVE_UPLOAD_GUARD_SERVICE])
+        self.assertEqual(timeouts[2], 120)
         self.assertEqual(calls[3], ["/usr/bin/python3", "-I", str(path), "--check"])
         calls.clear()
 
@@ -1091,6 +1094,51 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             ))
             app["runtime"]["private_pilot_without_offsite_backup"] = False
             self.assertFalse(deploy._stateful_web_empty_initial_install_recovery(app, state))
+
+    def test_installed_empty_private_pilot_recovery_requires_same_release_and_stock_install_files(self):
+        app = self.app("romandrive")
+        state = {
+            "active": {"app_id": "romandrive", "profile": "stateful-web", "commit_sha": SHA},
+            "previous": None,
+            "recovery_required": True,
+        }
+        with tempfile.TemporaryDirectory(prefix="romandrive-installed-pilot-recovery-") as temp:
+            root = Path(temp)
+            data = root / "storage" / "data"
+            work = root / "storage" / "work"
+            config_root = root / "config"
+            data.mkdir(parents=True)
+            work.mkdir(parents=True)
+            config_root.mkdir()
+            (data / ".htaccess").write_bytes(b"# nextcloud\n")
+            (data / "index.html").write_bytes(b"")
+            (data / ".ncdata").write_bytes(b"Nextcloud data directory\n")
+            (data / "nextcloud.log").write_bytes(b"initial install log\n")
+            (config_root / "config.php").write_text(
+                "<?php $CONFIG = ['installed' => true];\n", encoding="utf-8",
+            )
+            app["runtime"]["storage_root"] = str(root / "storage")
+            app["runtime"]["config_root"] = str(config_root)
+
+            self.assertTrue(deploy._stateful_web_installed_empty_private_pilot_recovery(app, state, SHA))
+            empty_user_root = data / "admin"
+            empty_user_root.mkdir()
+            self.assertTrue(deploy._stateful_web_installed_empty_private_pilot_recovery(app, state, SHA))
+            (empty_user_root / "personal-photo.jpg").write_bytes(b"personal data")
+            self.assertFalse(deploy._stateful_web_installed_empty_private_pilot_recovery(app, state, SHA))
+            (empty_user_root / "personal-photo.jpg").unlink()
+            empty_user_root.rmdir()
+            (data / "personal-photo.jpg").write_bytes(b"personal data")
+            self.assertFalse(deploy._stateful_web_installed_empty_private_pilot_recovery(app, state, SHA))
+            (data / "personal-photo.jpg").unlink()
+            self.assertFalse(deploy._stateful_web_installed_empty_private_pilot_recovery(app, state, "c" * 40))
+            (config_root / "config.php").write_text("<?php $CONFIG = [];\n", encoding="utf-8")
+            self.assertFalse(deploy._stateful_web_installed_empty_private_pilot_recovery(app, state, SHA))
+            self.assertFalse(deploy._stateful_web_installed_empty_private_pilot_recovery(
+                app, {**state, "previous": {"app_id": "romandrive"}}, SHA,
+            ))
+            app["runtime"]["private_pilot_without_offsite_backup"] = False
+            self.assertFalse(deploy._stateful_web_installed_empty_private_pilot_recovery(app, state, SHA))
 
     def test_romandrive_broker_status_allows_safe_read_only_state_and_rejects_invalid_limits(self):
         app = self.app("romandrive")
