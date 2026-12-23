@@ -50,8 +50,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(text.count(expected), 2)
         self.assertNotIn("romandrive-ci-linux", text)
         for job in ("authorize-release", "build-release"):
-            run_scripts = [step.get("run", "") for step in workflow["jobs"][job]["steps"]]
-            self.assertTrue(any("D:\\Apps\\Python314\\python.exe" in script for script in run_scripts))
+            self.assertEqual(workflow["jobs"][job]["defaults"]["run"]["shell"], "bash")
+        self.assertEqual(text.count("Add the installed Git Bash to the Windows job path"), 2)
+        self.assertIn("python_command=/d/Apps/Python314/python.exe", text)
+        self.assertIn('if [[ "$RUNNER_OS" == "Windows" ]]', text)
         build_scripts = [step.get("run", "") for step in workflow["jobs"]["build-release"]["steps"]]
         self.assertTrue(any("build_release.py" in script for script in build_scripts))
 
