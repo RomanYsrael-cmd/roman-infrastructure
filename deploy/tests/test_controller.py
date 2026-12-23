@@ -4283,6 +4283,19 @@ class MetricsTests(unittest.TestCase):
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE(metrics_path.stat().st_mode), 0o644)
 
+    def test_stateful_web_active_release_does_not_require_a_blue_green_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics_path = Path(tmp) / "roman-platform.prom"
+            app = dict(APP, metrics_file=str(metrics_path))
+            state = {"active": {"commit_sha": SHA}}
+
+            with mock.patch.object(deploy.os.path, "ismount", return_value=True):
+                deploy._write_metrics(app, state, "success", "deploy-service", 1.0, "12345", SHA)
+
+            metrics = metrics_path.read_text(encoding="utf-8")
+            self.assertIn(f'roman_platform_active_release_info{{app_id="platform-smoke",revision="{SHA}"}} 1', metrics)
+            self.assertNotIn(",slot=", metrics)
+
     def test_escapes_prometheus_label_values(self):
         self.assertEqual(deploy._prometheus_label('a"b\\c\nd'), 'a\\"b\\\\c\\nd')
 
