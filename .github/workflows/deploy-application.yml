@@ -71,8 +71,11 @@ concurrency:
 
 jobs:
   authorize-release:
-    runs-on: ${{ fromJSON(github.repository == 'RomanYsrael-cmd/roman-drive' && inputs.app_id == 'romandrive' && '["self-hosted","Linux","X64","romandrive-ci-linux"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.repository == 'RomanYsrael-cmd/roman-drive' && inputs.app_id == 'romandrive' && '["self-hosted","Windows","X64","romandrive-ci"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: read
       actions: read
@@ -102,14 +105,25 @@ jobs:
           token: ${{ github.token }}
           persist-credentials: false
 
+      - name: Add the installed Git Bash to the Windows job path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files\Git\bin' -Encoding utf8
+
       - name: Record the immutable registry snapshot for this run
         id: registry-snapshot
         run: |
           set -euo pipefail
           ref="$(git -C registry rev-parse HEAD)"
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
-          echo "registry_ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "Root registry snapshot: $ref" >> "$GITHUB_STEP_SUMMARY"
+          github_output="$GITHUB_OUTPUT"
+          step_summary="$GITHUB_STEP_SUMMARY"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            github_output="$(cygpath -u -- "$github_output")"
+            step_summary="$(cygpath -u -- "$step_summary")"
+          fi
+          printf 'registry_ref=%s\n' "$ref" >> "$github_output"
+          printf 'Root registry snapshot: %s\n' "$ref" >> "$step_summary"
 
       - name: Verify registry, current workflow run, exact source commit, and CI
         id: authorize
@@ -134,7 +148,16 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          python platform/deploy/scripts/verify_release_request.py \
+          python_command=python3
+          runner_temp="$RUNNER_TEMP"
+          github_output="$GITHUB_OUTPUT"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            python_command=/d/Apps/Python314/python.exe
+            runner_temp="$(cygpath -u -- "$runner_temp")"
+            github_output="$(cygpath -u -- "$github_output")"
+          fi
+          authorization_file="$runner_temp/roman-release-authorization.json"
+          "$python_command" platform/deploy/scripts/verify_release_request.py \
             --registry registry/platform/applications.json \
             --app-id "$APP_ID" --operation "$OPERATION" --component "$COMPONENT" \
             --repository "$REPOSITORY" --branch "$SOURCE_BRANCH" --source-sha "$SOURCE_SHA" \
@@ -143,8 +166,8 @@ jobs:
             --run-attempt "$RUN_ATTEMPT" --release-mode "$RELEASE_MODE" \
             --runner-selection "$RUNNER_SELECTION" \
             --trigger-run-id "$TRIGGER_RUN_ID" --trigger-run-attempt "$TRIGGER_RUN_ATTEMPT" \
-            --confirmation "$CONFIRMATION" > "$RUNNER_TEMP/roman-release-authorization.json"
-          python - "$RUNNER_TEMP/roman-release-authorization.json" >> "$GITHUB_OUTPUT" <<'PY'
+            --confirmation "$CONFIRMATION" > "$authorization_file"
+          "$python_command" - "$authorization_file" >> "$github_output" <<'PY'
           import json, sys
           value=json.load(open(sys.argv[1], encoding='utf-8'))
           print('environment=' + value['environment'])
@@ -158,8 +181,11 @@ jobs:
       inputs.operation == 'deploy' || inputs.operation == 'deploy-service' ||
       inputs.operation == 'deploy-stack' || inputs.operation == 'test-stack' ||
       inputs.operation == 'unhealthy-test' || inputs.operation == 'validate-database'
-    runs-on: ${{ fromJSON(github.repository == 'RomanYsrael-cmd/roman-drive' && inputs.app_id == 'romandrive' && '["self-hosted","Linux","X64","romandrive-ci-linux"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.repository == 'RomanYsrael-cmd/roman-drive' && inputs.app_id == 'romandrive' && '["self-hosted","Windows","X64","romandrive-ci"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: read
       packages: write
@@ -195,10 +221,17 @@ jobs:
           token: ${{ github.token }}
           persist-credentials: false
 
+      - name: Add the installed Git Bash to the Windows job path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files\Git\bin' -Encoding utf8
+
       - name: Authenticate to GHCR with package-scoped workflow token
         env:
           GH_TOKEN: ${{ github.token }}
-        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Build and publish immutable images from the root registry
         id: build
@@ -215,7 +248,15 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          python platform/deploy/scripts/build_release.py \
+          python_command=python3
+          runner_temp="$RUNNER_TEMP"
+          github_output="$GITHUB_OUTPUT"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            python_command=/d/Apps/Python314/python.exe
+            runner_temp="$(cygpath -u -- "$runner_temp")"
+            github_output="$(cygpath -u -- "$github_output")"
+          fi
+          "$python_command" platform/deploy/scripts/build_release.py \
             --registry registry/platform/applications.json \
             --app-id "$APP_ID" \
             --repository "$REPOSITORY" \
@@ -227,8 +268,8 @@ jobs:
             --run-attempt "$RUN_ATTEMPT" \
             --source-root application \
             --platform-root platform \
-            --temp-dir "$RUNNER_TEMP/roman-build" \
-            --github-output "$GITHUB_OUTPUT"
+            --temp-dir "$runner_temp/roman-build" \
+            --github-output "$github_output"
           docker logout ghcr.io
 
   submit-release-hosted:
