@@ -641,6 +641,9 @@ def validate_application(app_id: str, app: Any) -> dict[str, Any]:
             or runtime.get("quota_broker_container_path") != "/run/romandrive-quota/broker.sock"
             or runtime.get("quota_broker_gid") != 42042
             or app.get("state_file") != "/srv/apps/romandrive/state/romandrive.json"
+            or app.get("lock_dir") != "/run/lock/roman-platform"
+            or app.get("history_file") != "/srv/apps/romandrive/logs/deployments.jsonl"
+            or app.get("metrics_file") != "/srv/apps/monitoring/textfile_collector/romandrive_deploy.prom"
             or app.get("required_mounts") != ["/srv/apps", "/srv/databases", "/srv/data"]
             or app.get("container_publish") is not False
             or not isinstance(runtime.get("uid"), int)
