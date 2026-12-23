@@ -1506,6 +1506,119 @@ def _stateful_web_empty_initial_install_recovery(app: dict[str, Any], state: dic
     return re.search(r"['\"]installed['\"]\s*=>\s*true\b", config) is None
 
 
+def _stateful_web_installed_empty_private_pilot_recovery(
+    app: dict[str, Any], state: dict[str, Any], commit_sha: str,
+) -> bool:
+    """Resume only the same private pilot after Nextcloud wrote its install markers."""
+    runtime = app.get("runtime")
+    active = state.get("active")
+    if (
+        app.get("app_id") != "romandrive"
+        or app.get("deployment_profile") != "stateful-web"
+        or not isinstance(runtime, dict)
+        or runtime.get("private_pilot_without_offsite_backup") is not True
+        or state.get("recovery_required") is not True
+        or state.get("previous") is not None
+        or not isinstance(active, dict)
+        or active.get("app_id") != "romandrive"
+        or active.get("profile") != "stateful-web"
+        or active.get("commit_sha") != commit_sha
+        or not isinstance(commit_sha, str)
+        or not SHA_RE.fullmatch(commit_sha)
+        or not isinstance(runtime.get("storage_root"), str)
+        or not isinstance(runtime.get("config_root"), str)
+    ):
+        return False
+
+    storage_root = Path(runtime["storage_root"])
+    data_root = storage_root / "data"
+    work_root = storage_root / "work"
+    try:
+        data_info = data_root.lstat()
+        if not stat.S_ISDIR(data_info.st_mode):
+            return False
+        children = list(data_root.iterdir())
+        if len(children) > 5:
+            return False
+        allowed_install_files = {
+            ".htaccess": 4096,
+            "index.html": 0,
+            ".ncdata": 128,
+            "nextcloud.log": 65536,
+        }
+        regular_files: list[Path] = []
+        empty_directories: list[Path] = []
+        for child in children:
+            info = child.lstat()
+            if stat.S_ISREG(info.st_mode):
+                regular_files.append(child)
+            elif stat.S_ISDIR(info.st_mode):
+                empty_directories.append(child)
+            else:
+                return False
+        if (
+            {item.name for item in regular_files} != set(allowed_install_files)
+            or len(empty_directories) > 1
+            or any(any(directory.iterdir()) for directory in empty_directories)
+        ):
+            return False
+        for child in regular_files:
+            info = child.lstat()
+            maximum_size = allowed_install_files[child.name]
+            if info.st_size > maximum_size:
+                return False
+            if child.name == "index.html" and info.st_size != 0:
+                return False
+            if child.name == ".ncdata" and not 1 <= info.st_size <= maximum_size:
+                return False
+    except OSError:
+        return False
+
+    php_temp_slots: list[int] = []
+    php_temp_pattern = re.compile(r"^php-tmp/sfi_file_sequence_[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.slots$")
+    visited_work_entries = 0
+
+    def contains_only_safe_work_metadata(path: Path, depth: int = 0) -> bool:
+        nonlocal visited_work_entries
+        visited_work_entries += 1
+        if visited_work_entries > 256 or depth > 16:
+            return False
+        try:
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                children = []
+                for child in path.iterdir():
+                    if len(children) >= 64:
+                        return False
+                    children.append(child)
+            elif stat.S_ISREG(info.st_mode):
+                relative = path.relative_to(work_root).as_posix()
+                safe_recovery_marker = relative == ".nextcloud-install-recovery" and info.st_size == 0
+                safe_php_slots = info.st_size <= 256 * 1024 and php_temp_pattern.fullmatch(relative)
+                if not safe_recovery_marker and not safe_php_slots:
+                    return False
+                php_temp_slots.append(info.st_size)
+                return len(php_temp_slots) <= 64 and sum(php_temp_slots) <= 1024 * 1024
+            else:
+                return False
+        except OSError:
+            return False
+        return all(contains_only_safe_work_metadata(child, depth + 1) for child in children)
+
+    if not contains_only_safe_work_metadata(work_root):
+        return False
+
+    config_path = Path(runtime["config_root"]) / "config.php"
+    try:
+        config_info = config_path.lstat()
+        if not stat.S_ISREG(config_info.st_mode):
+            return False
+        config = config_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return re.search(r"['\"]installed['\"]\s*=>\s*true\b", config) is not None
+
+
 def _secure_romandrive_secret_file(path_value: Any, expected_gid: int) -> Path:
     allowed_secret_groups = {
         "/etc/roman-platform/romandrive/postgres-admin-password": 70,
@@ -2176,7 +2289,9 @@ def _stateful_web_require_upload_guard() -> None:
 
 def _stateful_web_apply_upload_guard() -> None:
     _stateful_web_require_upload_guard()
-    run_command(["systemctl", "start", ROMANDRIVE_UPLOAD_GUARD_SERVICE], timeout=15)
+    # The host guard is intentionally capped at 2% CPU. Let systemd complete
+    # that constrained one-shot job before failing a release as unavailable.
+    run_command(["systemctl", "start", ROMANDRIVE_UPLOAD_GUARD_SERVICE], timeout=120)
     checked = run_command(
         ["/usr/bin/python3", "-I", str(ROMANDRIVE_UPLOAD_GUARD_SCRIPT), "--check"],
         timeout=10,
@@ -3297,6 +3412,7 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
         stateful_web_maintenance_set = False
         stateful_web_active_recreate_required = stateful_web_recovery_required
         empty_initial_install_recovery = False
+        installed_empty_private_pilot_recovery = False
         deployment_snapshot = None
         try:
             if profile == "stateful-web":
@@ -3321,6 +3437,10 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
             elif profile == "stateful-web" and active:
                 empty_initial_install_recovery = _stateful_web_empty_initial_install_recovery(app, state)
                 if not empty_initial_install_recovery:
+                    installed_empty_private_pilot_recovery = _stateful_web_installed_empty_private_pilot_recovery(
+                        app, state, request["commit_sha"],
+                    )
+                if not empty_initial_install_recovery and not installed_empty_private_pilot_recovery:
                     deployment_snapshot = _stateful_web_backup_snapshot(active["commit_sha"])
             run_command(_service_container_args(app, request, image, candidate), timeout=60)
             candidate_created = True
@@ -3456,6 +3576,8 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
     }
     if empty_initial_install_recovery:
         audit_event["empty_initial_install_recovery_without_personal_files"] = True
+    if installed_empty_private_pilot_recovery:
+        audit_event["installed_empty_private_pilot_recovery_without_personal_files"] = True
     _append_audit(app, audit_event)
     metrics_warning = False
     try:
