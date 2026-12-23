@@ -1463,7 +1463,7 @@
       },
       "health_path": "/status.php",
       "expected_health_text": "\"installed\":true",
-      "readiness_timeout_seconds": 240,
+      "readiness_timeout_seconds": 900,
       "required_mounts": [
         "/srv/apps",
         "/srv/databases",
@@ -1532,7 +1532,7 @@
         "private_pilot_without_offsite_backup": true,
         "uid": 33,
         "gid": 33,
-        "readiness_timeout_seconds": 240,
+        "readiness_timeout_seconds": 900,
         "env_file": "/etc/roman-platform/romandrive/runtime.env"
       },
       "database": {
