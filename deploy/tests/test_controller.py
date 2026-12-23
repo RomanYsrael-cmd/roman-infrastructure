@@ -1048,6 +1048,35 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             deploy._stateful_web_backup_gate({"runtime": {}})
             self.assertEqual(preflight.call_count, 2)
 
+    def test_private_pilot_unbacked_rollout_requires_bounded_verified_storage(self):
+        app = self.app("romandrive")
+        with tempfile.TemporaryDirectory(prefix="romandrive-bounded-pilot-") as temp:
+            config_root = Path(temp)
+            (config_root / "config.php").write_text("<?php $CONFIG = ['installed' => true];\n", encoding="utf-8")
+            app["runtime"]["config_root"] = str(config_root)
+            state = {"active": {"app_id": "romandrive", "profile": "stateful-web", "commit_sha": SHA}}
+            status = {
+                "mount_verified": True,
+                "project_quota_active": True,
+                "kernel_limit_matches_effective": True,
+                "writes_blocked": False,
+                "project_usage_bytes": deploy.ROMANDRIVE_PRIVATE_PILOT_UNBACKED_ROLLOUT_MAX_BYTES,
+                "active_upload_reservation_count": 0,
+                "active_upload_reservations_bytes": 0,
+            }
+            with mock.patch.object(deploy, "_romandrive_broker_status", return_value=status):
+                self.assertTrue(deploy._stateful_web_bounded_private_pilot_rollout_allowed(app, state))
+                status["project_usage_bytes"] += 1
+                self.assertFalse(deploy._stateful_web_bounded_private_pilot_rollout_allowed(app, state))
+                status["project_usage_bytes"] -= 1
+                status["active_upload_reservation_count"] = 1
+                self.assertFalse(deploy._stateful_web_bounded_private_pilot_rollout_allowed(app, state))
+                status["active_upload_reservation_count"] = 0
+                status["mount_verified"] = False
+                self.assertFalse(deploy._stateful_web_bounded_private_pilot_rollout_allowed(app, state))
+            app["runtime"]["private_pilot_without_offsite_backup"] = False
+            self.assertFalse(deploy._stateful_web_bounded_private_pilot_rollout_allowed(app, state))
+
     def test_empty_initial_install_recovery_skips_snapshot_only_for_an_uninstalled_private_pilot(self):
         app = self.app("romandrive")
         state = {
