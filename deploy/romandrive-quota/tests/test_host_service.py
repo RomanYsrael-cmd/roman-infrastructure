@@ -69,7 +69,6 @@ class QuotaServiceTests(unittest.TestCase):
             with mock.patch.object(host, "STATE_DIR", state_directory), \
                  mock.patch.object(host, "RESERVATIONS_PATH", lease_file), \
                  mock.patch.object(host, "STATE_OWNER_UID", os.geteuid()):
-                state_directory.mkdir(mode=0o750)
                 lease_file.write_text(json.dumps([expired, live]), encoding="ascii")
                 lease_file.chmod(0o600)
                 self.assertEqual(host._read_write_reservations(), [live])
