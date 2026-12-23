@@ -15,11 +15,22 @@ sudo -n true
 
 runner_temp=${RUNNER_TEMP:?RUNNER_TEMP is required}
 runner_temp=$(realpath -e -- "$runner_temp")
+if [[ "$(id -u)" -eq 0 && "$runner_temp" == /root/* ]]; then
+	# The isolated infrastructure runner service runs as root, and its default
+	# RUNNER_TEMP is beneath /root. Use shared temporary storage so the
+	# deliberately unprivileged quota writer can traverse the test fixture.
+	runner_temp=$(realpath -e -- /tmp)
+fi
 work_dir=$(mktemp -d -- "$runner_temp/romandrive-ext4-quota.XXXXXX")
 case "$work_dir" in
 	"$runner_temp"/romandrive-ext4-quota.*) ;;
 	*) printf '%s\n' 'Disposable quota fixture escaped RUNNER_TEMP.' >&2; exit 2 ;;
 esac
+if [[ "$(id -u)" -eq 0 ]]; then
+	# Permit the test writer to traverse this unique directory. Its image file
+	# remains root-only and the mounted data directory is limited to the test GID.
+	chmod 0755 -- "$work_dir"
+fi
 image="$work_dir/filesystem.ext4"
 mount_dir="$work_dir/mount"
 loop_device=
@@ -238,7 +249,7 @@ from unittest import mock
 from romandrive_quota import host
 
 mount = Path(os.environ["ROMANDRIVE_TEST_MOUNT"])
-project = mount / "romandrive"
+project = mount
 with mock.patch.object(host, "EXPECTED_UUID", os.environ["ROMANDRIVE_TEST_UUID"]), \
      mock.patch.object(host, "MOUNT_PATH", mount), \
      mock.patch.object(host, "PROJECT_ROOT", project), \
