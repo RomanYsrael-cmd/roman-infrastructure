@@ -1473,12 +1473,12 @@ def _stateful_web_empty_initial_install_recovery(app: dict[str, Any], state: dic
             info = path.lstat()
             if stat.S_ISDIR(info.st_mode):
                 children = list(path.iterdir())
-            elif (
-                work_root is not None
-                and stat.S_ISREG(info.st_mode)
-                and info.st_size <= 256 * 1024
-                and php_temp_pattern.fullmatch(path.relative_to(work_root).as_posix())
-            ):
+            elif work_root is not None and stat.S_ISREG(info.st_mode):
+                relative = path.relative_to(work_root).as_posix()
+                safe_recovery_marker = relative == ".nextcloud-install-recovery" and info.st_size == 0
+                safe_php_slots = info.st_size <= 256 * 1024 and php_temp_pattern.fullmatch(relative)
+                if not safe_recovery_marker and not safe_php_slots:
+                    return False
                 php_temp_slots.append(info.st_size)
                 return len(php_temp_slots) <= 64 and sum(php_temp_slots) <= 1024 * 1024
             else:

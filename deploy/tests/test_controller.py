@@ -1070,6 +1070,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             php_slots.parent.mkdir(parents=True)
             php_slots.write_bytes(b"temporary PHP sequence metadata")
             self.assertTrue(deploy._stateful_web_empty_initial_install_recovery(app, state))
+            (work / ".nextcloud-install-recovery").write_bytes(b"")
+            self.assertTrue(deploy._stateful_web_empty_initial_install_recovery(app, state))
             (work / "upload.tmp").write_bytes(b"unclassified temporary data")
             self.assertFalse(deploy._stateful_web_empty_initial_install_recovery(app, state))
             (work / "upload.tmp").unlink()
