@@ -1265,6 +1265,23 @@ def _romandrive_container_group_add_matches(value: Any, expected: set[int]) -> b
     )
 
 
+def _romandrive_container_network_ip_matches(
+    network: Any, expected_ip: str, container_status: Any,
+) -> bool:
+    """Check an assigned address, or Docker's reserved address before start."""
+    if not isinstance(network, dict):
+        return False
+    if network.get("IPAddress") == expected_ip:
+        return True
+    ipam = network.get("IPAMConfig")
+    return (
+        container_status == "created"
+        and network.get("IPAddress") in (None, "")
+        and isinstance(ipam, dict)
+        and ipam.get("IPv4Address") == expected_ip
+    )
+
+
 def require_stateful_web_storage(app: dict[str, Any]) -> dict[str, Any]:
     """Verify the fixed RomanDrive ext4 project before any app container is started."""
     require_storage_mounts(app)
@@ -2723,6 +2740,7 @@ def _service_container_available(app: dict[str, Any], release: dict[str, Any], *
     runtime = app["runtime"]
     host = details.get("HostConfig") if isinstance(details.get("HostConfig"), dict) else {}
     restart = host.get("RestartPolicy") if isinstance(host.get("RestartPolicy"), dict) else {}
+    state = details.get("State") if isinstance(details.get("State"), dict) else {}
     network_settings = details.get("NetworkSettings")
     networks = network_settings.get("Networks") if isinstance(network_settings, dict) else None
     mounts = details.get("Mounts") if isinstance(details.get("Mounts"), list) else []
@@ -2758,12 +2776,14 @@ def _service_container_available(app: dict[str, Any], release: dict[str, Any], *
         and actual_mounts == expected_mounts
         and isinstance(networks, dict)
         and set(networks) == {runtime["network"], runtime["database_network"]}
-        and isinstance(networks.get(runtime["network"]), dict)
-        and networks[runtime["network"]].get("IPAddress") == runtime["app_ip"]
+        and _romandrive_container_network_ip_matches(
+            networks.get(runtime["network"]), runtime["app_ip"], state.get("Status"),
+        )
         and isinstance(networks[runtime["network"]].get("MacAddress"), str)
         and networks[runtime["network"]]["MacAddress"].lower() == runtime["upload_guard_mac"]
-        and isinstance(networks.get(runtime["database_network"]), dict)
-        and networks[runtime["database_network"]].get("IPAddress") == runtime["app_database_ip"]
+        and _romandrive_container_network_ip_matches(
+            networks.get(runtime["database_network"]), runtime["app_database_ip"], state.get("Status"),
+        )
     )
     return app_identity_valid and (not require_web or _stateful_web_web_container_available(app, release))
 
@@ -2796,6 +2816,7 @@ def _stateful_web_web_container_available(app: dict[str, Any], release: dict[str
     labels = config.get("Labels") if isinstance(config.get("Labels"), dict) else {}
     host = details.get("HostConfig") if isinstance(details.get("HostConfig"), dict) else {}
     restart = host.get("RestartPolicy") if isinstance(host.get("RestartPolicy"), dict) else {}
+    state = details.get("State") if isinstance(details.get("State"), dict) else {}
     network_settings = details.get("NetworkSettings")
     networks = network_settings.get("Networks") if isinstance(network_settings, dict) else None
     mounts = details.get("Mounts") if isinstance(details.get("Mounts"), list) else []
@@ -2833,8 +2854,9 @@ def _stateful_web_web_container_available(app: dict[str, Any], release: dict[str
         and actual_mounts == expected_mounts
         and isinstance(networks, dict)
         and set(networks) == {runtime["network"]}
-        and isinstance(networks.get(runtime["network"]), dict)
-        and networks[runtime["network"]].get("IPAddress") == runtime["web_ip"]
+        and _romandrive_container_network_ip_matches(
+            networks.get(runtime["network"]), runtime["web_ip"], state.get("Status"),
+        )
     )
 
 
@@ -3204,6 +3226,8 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
                 _stateful_web_apply_upload_guard()
                 run_command(["docker", "start", candidate_web], timeout=30)
                 _wait_service_container(candidate_web, int(runtime["readiness_timeout_seconds"]))
+                if not _service_container_available(app, candidate_release):
+                    raise DeploymentError("The running RomanDrive containers did not retain their fixed network, mount, and resource policy.")
             verify_release_origin(request, app)
             if profile == "stateful-web":
                 _stateful_web_set_maintenance(candidate, False)
