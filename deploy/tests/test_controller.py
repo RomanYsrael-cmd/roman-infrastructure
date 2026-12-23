@@ -585,9 +585,10 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                 "SecurityOpt": ["no-new-privileges:true"], "PortBindings": {},
                 "GroupAdd": [str(runtime["storage_gid"]), str(runtime["quota_broker_gid"]), str(runtime["secret_gid"])]},
             "Mounts": [{"Source": source, "Destination": destination, "RW": rw} for source, destination, rw in mounts],
+            "State": {"Status": "running"},
             "NetworkSettings": {"Networks": {
-                runtime["network"]: {"IPAddress": runtime["app_ip"], "MacAddress": runtime["upload_guard_mac"]},
-                runtime["database_network"]: {"IPAddress": runtime["app_database_ip"]},
+                runtime["network"]: {"IPAddress": runtime["app_ip"], "IPAMConfig": {"IPv4Address": runtime["app_ip"]}, "MacAddress": runtime["upload_guard_mac"]},
+                runtime["database_network"]: {"IPAddress": runtime["app_database_ip"], "IPAMConfig": {"IPv4Address": runtime["app_database_ip"]}},
             }},
         }
         def inspect(value):
@@ -607,11 +608,31 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                 {"Source": runtime["html_root"], "Destination": runtime["html_container_path"], "RW": False},
                 {"Source": runtime["nginx_body_root"], "Destination": runtime["nginx_body_container_path"], "RW": True},
             ],
-            "NetworkSettings": {"Networks": {runtime["network"]: {"IPAddress": runtime["web_ip"]}}},
+            "State": {"Status": "running"},
+            "NetworkSettings": {"Networks": {runtime["network"]: {
+                "IPAddress": runtime["web_ip"], "IPAMConfig": {"IPv4Address": runtime["web_ip"]},
+            }}},
         }
         inspect_results = [inspect(details), inspect(web_details)]
         with mock.patch.object(deploy, "run_command", side_effect=inspect_results):
             self.assertTrue(deploy._service_container_available(app, release))
+        prestart_details = copy.deepcopy(details)
+        prestart_details["State"]["Status"] = "created"
+        for network in prestart_details["NetworkSettings"]["Networks"].values():
+            network["IPAddress"] = ""
+        prestart_web_details = copy.deepcopy(web_details)
+        prestart_web_details["State"]["Status"] = "created"
+        prestart_web_details["NetworkSettings"]["Networks"][runtime["network"]]["IPAddress"] = ""
+        with mock.patch.object(deploy, "run_command", side_effect=[inspect(prestart_details), inspect(prestart_web_details)]):
+            self.assertTrue(deploy._service_container_available(app, release))
+        unassigned_running = copy.deepcopy(prestart_details)
+        unassigned_running["State"]["Status"] = "running"
+        with mock.patch.object(deploy, "run_command", side_effect=[inspect(unassigned_running)]):
+            self.assertFalse(deploy._service_container_available(app, release, require_web=False))
+        wrong_reserved_ip = copy.deepcopy(prestart_details)
+        wrong_reserved_ip["NetworkSettings"]["Networks"][runtime["network"]]["IPAMConfig"]["IPv4Address"] = "172.30.76.99"
+        with mock.patch.object(deploy, "run_command", side_effect=[inspect(wrong_reserved_ip)]):
+            self.assertFalse(deploy._service_container_available(app, release, require_web=False))
         missing_storage_group = copy.deepcopy(details)
         missing_storage_group["HostConfig"]["GroupAdd"].remove(str(runtime["storage_gid"]))
         with mock.patch.object(deploy, "run_command", side_effect=[inspect(missing_storage_group), inspect(web_details)]):
