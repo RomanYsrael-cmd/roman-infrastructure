@@ -71,7 +71,7 @@ concurrency:
 
 jobs:
   authorize-release:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.repository == 'RomanYsrael-cmd/roman-drive' && inputs.app_id == 'romandrive' && '["self-hosted","Linux","X64","romandrive-ci-linux"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -158,7 +158,7 @@ jobs:
       inputs.operation == 'deploy' || inputs.operation == 'deploy-service' ||
       inputs.operation == 'deploy-stack' || inputs.operation == 'test-stack' ||
       inputs.operation == 'unhealthy-test' || inputs.operation == 'validate-database'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(github.repository == 'RomanYsrael-cmd/roman-drive' && inputs.app_id == 'romandrive' && '["self-hosted","Linux","X64","romandrive-ci-linux"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 90
     permissions:
       contents: read
