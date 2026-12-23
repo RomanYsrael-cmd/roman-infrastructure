@@ -1446,6 +1446,52 @@ def _stateful_web_backup_snapshot(commit_sha: str) -> dict[str, str]:
     return {"snapshot_id": response["snapshot_id"], "snapshot_sha256": response["snapshot_sha256"]}
 
 
+def _stateful_web_empty_initial_install_recovery(app: dict[str, Any], state: dict[str, Any]) -> bool:
+    """Allow a private pilot to retry an interrupted empty first installation."""
+    runtime = app.get("runtime")
+    active = state.get("active")
+    if (
+        app.get("app_id") != "romandrive"
+        or app.get("deployment_profile") != "stateful-web"
+        or not isinstance(runtime, dict)
+        or runtime.get("private_pilot_without_offsite_backup") is not True
+        or state.get("recovery_required") is not True
+        or state.get("previous") is not None
+        or not isinstance(active, dict)
+        or active.get("app_id") != "romandrive"
+        or active.get("profile") != "stateful-web"
+        or not isinstance(runtime.get("storage_root"), str)
+        or not isinstance(runtime.get("config_root"), str)
+    ):
+        return False
+
+    def contains_only_directories(path: Path) -> bool:
+        try:
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode):
+                return False
+            children = list(path.iterdir())
+        except OSError:
+            return False
+        return all(contains_only_directories(child) for child in children)
+
+    storage_root = Path(runtime["storage_root"])
+    if not all(contains_only_directories(storage_root / name) for name in ("data", "work")):
+        return False
+
+    config_path = Path(runtime["config_root"]) / "config.php"
+    try:
+        config_info = config_path.lstat()
+        if not stat.S_ISREG(config_info.st_mode):
+            return False
+        config = config_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        config = ""
+    except (OSError, UnicodeDecodeError):
+        return False
+    return re.search(r"['\"]installed['\"]\s*=>\s*true\b", config) is None
+
+
 def _secure_romandrive_secret_file(path_value: Any, expected_gid: int) -> Path:
     allowed_secret_groups = {
         "/etc/roman-platform/romandrive/postgres-admin-password": 70,
@@ -3236,6 +3282,7 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
         stateful_web_cron_prior = None
         stateful_web_maintenance_set = False
         stateful_web_active_recreate_required = stateful_web_recovery_required
+        empty_initial_install_recovery = False
         deployment_snapshot = None
         try:
             if profile == "stateful-web":
@@ -3258,7 +3305,9 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
             if profile in {"stateful-service", "game-server"}:
                 volume_backup = _create_service_volume_backup(app, active["commit_sha"] if active else request["commit_sha"])
             elif profile == "stateful-web" and active:
-                deployment_snapshot = _stateful_web_backup_snapshot(active["commit_sha"])
+                empty_initial_install_recovery = _stateful_web_empty_initial_install_recovery(app, state)
+                if not empty_initial_install_recovery:
+                    deployment_snapshot = _stateful_web_backup_snapshot(active["commit_sha"])
             run_command(_service_container_args(app, request, image, candidate), timeout=60)
             candidate_created = True
             if profile == "stateful-web":
@@ -3384,13 +3433,16 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
             with contextlib.suppress(DeploymentError, OSError):
                 _remove_service_container(app, old_previous)
     timestamp = new_state["updated_at"]
-    _append_audit(app, {
+    audit_event = {
         "operation": "deploy-service", "outcome": "success", "profile": profile,
         "commit_sha": request["commit_sha"], "image": image,
         "workflow_run_id": request["release"]["run_id"], "actor": request["release"]["actor"],
         "private_pilot_without_offsite_backup": runtime.get("private_pilot_without_offsite_backup") is True,
         "timestamp": timestamp,
-    })
+    }
+    if empty_initial_install_recovery:
+        audit_event["empty_initial_install_recovery_without_personal_files"] = True
+    _append_audit(app, audit_event)
     metrics_warning = False
     try:
         _write_metrics(app, new_state, "success", "deploy-service", time.time() - started, request["release"]["run_id"], request["commit_sha"])

@@ -1045,6 +1045,43 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
             deploy._stateful_web_backup_gate({"runtime": {}})
             self.assertEqual(preflight.call_count, 2)
 
+    def test_empty_initial_install_recovery_skips_snapshot_only_for_an_uninstalled_private_pilot(self):
+        app = self.app("romandrive")
+        state = {
+            "active": {"app_id": "romandrive", "profile": "stateful-web"},
+            "previous": None,
+            "recovery_required": True,
+        }
+        with tempfile.TemporaryDirectory(prefix="romandrive-empty-recovery-") as temp:
+            root = Path(temp)
+            data = root / "storage" / "data"
+            work = root / "storage" / "work"
+            config_root = root / "config"
+            data.mkdir(parents=True)
+            work.mkdir(parents=True)
+            config_root.mkdir()
+            (config_root / "config.php").write_text("<?php $CONFIG = ['dbtype' => 'pgsql'];\n", encoding="utf-8")
+            app["runtime"]["storage_root"] = str(root / "storage")
+            app["runtime"]["config_root"] = str(config_root)
+
+            self.assertTrue(deploy._stateful_web_empty_initial_install_recovery(app, state))
+
+            (data / "personal-file.bin").write_bytes(b"test")
+            self.assertFalse(deploy._stateful_web_empty_initial_install_recovery(app, state))
+            (data / "personal-file.bin").unlink()
+
+            (config_root / "config.php").write_text(
+                "<?php $CONFIG = ['installed' => true];\n", encoding="utf-8",
+            )
+            self.assertFalse(deploy._stateful_web_empty_initial_install_recovery(app, state))
+            (config_root / "config.php").write_text("<?php $CONFIG = [];\n", encoding="utf-8")
+
+            self.assertFalse(deploy._stateful_web_empty_initial_install_recovery(
+                app, {**state, "previous": {"app_id": "romandrive"}},
+            ))
+            app["runtime"]["private_pilot_without_offsite_backup"] = False
+            self.assertFalse(deploy._stateful_web_empty_initial_install_recovery(app, state))
+
     def test_romandrive_broker_status_allows_safe_read_only_state_and_rejects_invalid_limits(self):
         app = self.app("romandrive")
         runtime = app["runtime"]
