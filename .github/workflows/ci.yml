@@ -88,6 +88,12 @@ jobs:
 
       - name: Validate opt-in Ansible bootstrap syntax
         if: ${{ steps.changes.outputs.ansible == 'true' }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+
+      - name: Install isolated Ansible syntax-check dependency
+        if: ${{ steps.changes.outputs.ansible == 'true' }}
         run: |
           python3 -m pip install --disable-pip-version-check --no-input ansible-core==2.22.0
           ansible-playbook --syntax-check -i 'roman_servers,' deploy/ansible/install.yml
