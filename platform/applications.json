@@ -1428,7 +1428,8 @@
       ],
       "allowed_platform_shas": [
         "23911b5267483dc7eaf75183e4da90388edb0e73",
-        "79ce1ace7c44a5bda9e8bf034a6f166b68fdde74"
+        "79ce1ace7c44a5bda9e8bf034a6f166b68fdde74",
+        "e27d95b7f1df91b9b60680c60ebe0afea0cbf24f"
       ],
       "reusable_workflow_path": "RomanYsrael-cmd/roman-infrastructure/.github/workflows/deploy-application.yml",
       "required_ci_workflow_file": "ci.yml",
