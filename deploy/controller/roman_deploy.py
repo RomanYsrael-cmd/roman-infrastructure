@@ -51,6 +51,7 @@ PROVENANCE_OPERATIONS = frozenset({
     "deploy-stack", "test-stack",
 })
 ROMANDRIVE_BACKUP_ADAPTER = Path("/usr/local/libexec/roman-platform/romandrive-backup")
+ROMANDRIVE_PRIVATE_PILOT_UNBACKED_ROLLOUT_MAX_BYTES = 1_000_000
 ROMANDRIVE_DB_INIT_SCRIPT = Path("/opt/roman-platform/controller/romandrive-db-init.sh")
 ROMANDRIVE_PROJECT_ROOT = Path("/srv/data/romandrive")
 ROMANDRIVE_DATA_MOUNT = Path("/srv/data/romandrive")
@@ -1422,6 +1423,61 @@ def _stateful_web_backup_gate(app: dict[str, Any]) -> None:
     if isinstance(runtime, dict) and runtime.get("private_pilot_without_offsite_backup") is True:
         return
     _stateful_web_backup_preflight()
+
+
+def _stateful_web_bounded_private_pilot_rollout_allowed(
+    app: dict[str, Any], state: dict[str, Any],
+) -> bool:
+    """Permit a tiny, live private pilot to receive code updates before off-host backup exists.
+
+    This does not provide disaster recovery. Once RomanDrive project usage exceeds
+    the fixed 1 MB pilot bound, an independent encrypted backup destination is
+    required before another stateful-web release can replace the active instance.
+    """
+    runtime = app.get("runtime")
+    active = state.get("active")
+    if (
+        app.get("app_id") != "romandrive"
+        or app.get("deployment_profile") != "stateful-web"
+        or not isinstance(runtime, dict)
+        or runtime.get("private_pilot_without_offsite_backup") is not True
+        or state.get("recovery_required") is True
+        or not isinstance(active, dict)
+        or active.get("app_id") != "romandrive"
+        or active.get("profile") != "stateful-web"
+        or not isinstance(active.get("commit_sha"), str)
+        or not SHA_RE.fullmatch(active["commit_sha"])
+        or not isinstance(runtime.get("config_root"), str)
+    ):
+        return False
+    config_path = Path(runtime["config_root"]) / "config.php"
+    try:
+        config_info = config_path.lstat()
+        if not stat.S_ISREG(config_info.st_mode):
+            return False
+        config = config_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    if re.search(r"['\"]installed['\"]\s*=>\s*true\b", config) is None:
+        return False
+    try:
+        status = _romandrive_broker_status(app)
+    except DeploymentError:
+        return False
+    usage = status.get("project_usage_bytes")
+    reservations = status.get("active_upload_reservation_count")
+    reserved_bytes = status.get("active_upload_reservations_bytes")
+    return (
+        isinstance(usage, int)
+        and not isinstance(usage, bool)
+        and 0 <= usage <= ROMANDRIVE_PRIVATE_PILOT_UNBACKED_ROLLOUT_MAX_BYTES
+        and reservations == 0
+        and reserved_bytes == 0
+        and status.get("mount_verified") is True
+        and status.get("project_quota_active") is True
+        and status.get("kernel_limit_matches_effective") is True
+        and status.get("writes_blocked") is False
+    )
 
 
 def _stateful_web_backup_snapshot(commit_sha: str) -> dict[str, str]:
@@ -3417,6 +3473,7 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
         stateful_web_active_recreate_required = stateful_web_recovery_required
         empty_initial_install_recovery = False
         installed_empty_private_pilot_recovery = False
+        bounded_private_pilot_rollout = False
         deployment_snapshot = None
         try:
             if profile == "stateful-web":
@@ -3445,7 +3502,9 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
                         app, state, request["commit_sha"],
                     )
                 if not empty_initial_install_recovery and not installed_empty_private_pilot_recovery:
-                    deployment_snapshot = _stateful_web_backup_snapshot(active["commit_sha"])
+                    bounded_private_pilot_rollout = _stateful_web_bounded_private_pilot_rollout_allowed(app, state)
+                    if not bounded_private_pilot_rollout:
+                        deployment_snapshot = _stateful_web_backup_snapshot(active["commit_sha"])
             run_command(_service_container_args(app, request, image, candidate), timeout=60)
             candidate_created = True
             if profile == "stateful-web":
@@ -3582,6 +3641,8 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
         audit_event["empty_initial_install_recovery_without_personal_files"] = True
     if installed_empty_private_pilot_recovery:
         audit_event["installed_empty_private_pilot_recovery_without_personal_files"] = True
+    if bounded_private_pilot_rollout:
+        audit_event["bounded_private_pilot_rollout_without_offsite_backup"] = True
     _append_audit(app, audit_event)
     metrics_warning = False
     try:
