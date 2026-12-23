@@ -258,6 +258,46 @@ class QuotaServiceTests(unittest.TestCase):
         self.assertIsNone(status["effective_quota_bytes"])
         self.assertTrue(status["writes_blocked"])
 
+    def test_status_does_not_feed_project_quota_limited_statvfs_back_into_capacity(self):
+        service = host.QuotaService()
+        image_path = mock.Mock()
+        image_path.lstat.return_value = type("ImageStat", (), {"st_size": host.IMAGE_SIZE_BYTES, "st_blocks": host.IMAGE_SIZE_BYTES // 512})()
+        # ext4 statvfs at the project root exposes its current hard quota, so
+        # a full quota can appear to have no free filesystem blocks. The
+        # backing HDD is the live source for the protected-headroom budget.
+        outer_fs = type("StatVfs", (), {"f_bavail": 450_000_000_000, "f_frsize": 1, "f_blocks": 1_000_000_000_000})()
+        config = {
+            "protected_headroom_bytes": host.PROTECTED_HEADROOM_BYTES,
+            "non_romandrive_reserved_growth_bytes": 5_000_000_000,
+            "pending_unallocated_upload_reservations_bytes": 0,
+            "operational_safety_margin_bytes": 10_000_000_000,
+            "reservation_coverage_verified": True,
+        }
+
+        def statvfs(path):
+            if path == host.OUTER_MOUNT_PATH:
+                return outer_fs
+            if path == host.PROJECT_ROOT:
+                return type("QuotaLimitedStatVfs", (), {"f_bavail": 0, "f_frsize": 4096, "f_blocks": 7})()
+            raise AssertionError(f"unexpected statvfs path: {path}")
+
+        with mock.patch.object(host, "_exclusive_state_lock", return_value=nullcontext()), \
+             mock.patch.object(host, "_verify_mount_and_project"), \
+             mock.patch.object(host, "_read_config", return_value=config), \
+             mock.patch.object(host, "_read_state", return_value=(host.INITIAL_QUOTA_BYTES, [])), \
+             mock.patch.object(host.os, "statvfs", side_effect=statvfs) as statvfs_call, \
+             mock.patch.object(host, "IMAGE_PATH", image_path), \
+             mock.patch.object(host, "_project_quota", return_value=(28_672, host.INITIAL_QUOTA_BYTES)):
+            status = service.status()
+
+        statvfs_call.assert_called_once_with(host.OUTER_MOUNT_PATH)
+        self.assertEqual(status["filesystem_capacity_bytes"], host.PROJECT_VOLUME_CAPACITY_BYTES)
+        self.assertEqual(status["filesystem_available_bytes"], host.PROJECT_VOLUME_CAPACITY_BYTES - 28_672)
+        self.assertEqual(status["maximum_safe_total_quota_bytes"], 335_000_000_000 + 28_672)
+        self.assertEqual(status["effective_quota_bytes"], host.INITIAL_QUOTA_BYTES)
+        self.assertTrue(status["kernel_limit_matches_effective"])
+        self.assertFalse(status["writes_blocked"])
+
     def test_root_guard_reconciles_an_unsafe_limit_downward(self):
         service = host.QuotaService()
         unsafe = {
