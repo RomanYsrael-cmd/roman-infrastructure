@@ -1053,10 +1053,14 @@ def _write_metrics(
         f"roman_platform_last_deployment_info{{{event_labels}}} 1",
     ]
     if active.get("commit_sha"):
+        active_labels = f'{app_labels},revision="{_prometheus_label(active["commit_sha"])}"'
+        active_slot = active.get("slot")
+        if isinstance(active_slot, str) and active_slot:
+            active_labels += f',slot="{_prometheus_label(active_slot)}"'
         lines.extend([
             "# HELP roman_platform_active_release_info Active release caller revision.",
             "# TYPE roman_platform_active_release_info gauge",
-            f'roman_platform_active_release_info{{{app_labels},revision="{_prometheus_label(active["commit_sha"])}",slot="{_prometheus_label(active["slot"])}"}} 1',
+            f"roman_platform_active_release_info{{{active_labels}}} 1",
         ])
     if active.get("platform_sha"):
         lines.extend([
