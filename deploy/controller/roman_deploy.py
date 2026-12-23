@@ -1225,6 +1225,42 @@ def _romandrive_mounted_storage_device(runtime: dict[str, Any], mount_source: An
     return device_path
 
 
+def _romandrive_parent_block_device_path(device_path: str) -> str:
+    """Resolve the registered filesystem device to its cgroup-visible parent disk."""
+    try:
+        resolved_device = Path(device_path).resolve(strict=True)
+        device_info = resolved_device.stat()
+        if not stat.S_ISBLK(device_info.st_mode):
+            raise DeploymentError("The RomanDrive I/O limit source is not a block device.")
+        device_number = f"{os.major(device_info.st_rdev)}:{os.minor(device_info.st_rdev)}"
+        sysfs_device = Path("/sys/dev/block") / device_number
+        resolved_sysfs_device = sysfs_device.resolve(strict=True)
+        whole_disk_sysfs = (
+            resolved_sysfs_device.parent
+            if (resolved_sysfs_device / "partition").is_file()
+            else resolved_sysfs_device
+        )
+        if (whole_disk_sysfs / "partition").exists():
+            raise DeploymentError("The RomanDrive I/O limit did not resolve to a whole disk.")
+        device_identity = (whole_disk_sysfs / "dev").read_text(encoding="ascii").strip()
+        match = re.fullmatch(r"([0-9]+):([0-9]+)", device_identity)
+        if match is None or not re.fullmatch(r"[A-Za-z0-9._-]+", whole_disk_sysfs.name):
+            raise DeploymentError("The RomanDrive parent disk identity is invalid.")
+        whole_disk_path = Path("/dev") / whole_disk_sysfs.name
+        whole_disk_info = whole_disk_path.stat()
+    except DeploymentError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise DeploymentError("The RomanDrive HDD's whole-disk I/O identity could not be resolved safely.") from exc
+    if (
+        not stat.S_ISBLK(whole_disk_info.st_mode)
+        or os.major(whole_disk_info.st_rdev) != int(match.group(1))
+        or os.minor(whole_disk_info.st_rdev) != int(match.group(2))
+    ):
+        raise DeploymentError("The RomanDrive whole-disk device node does not match its sysfs identity.")
+    return whole_disk_path.as_posix()
+
+
 def _romandrive_storage_io_args(runtime: dict[str, Any], *, cron: bool = False) -> list[str]:
     device_path = runtime.get("storage_device_path")
     if device_path != f"/dev/disk/by-uuid/{runtime.get('backing_filesystem_uuid')}":
@@ -1237,9 +1273,10 @@ def _romandrive_storage_io_args(runtime: dict[str, Any], *, cron: bool = False) 
         for value in (read_bps, write_bps)
     ):
         raise DeploymentError("The RomanDrive storage I/O limits are outside the approved bounded range.")
+    io_device_path = _romandrive_parent_block_device_path(device_path)
     return [
-        "--device-read-bps", f"{device_path}:{read_bps}",
-        "--device-write-bps", f"{device_path}:{write_bps}",
+        "--device-read-bps", f"{io_device_path}:{read_bps}",
+        "--device-write-bps", f"{io_device_path}:{write_bps}",
     ]
 
 
@@ -2705,6 +2742,23 @@ def _wait_service_container(container_name: str, timeout: int) -> None:
     raise DeploymentError("The application container did not become healthy before the readiness deadline.")
 
 
+def _stateful_web_candidate_may_have_started(container_name: str) -> bool:
+    """Treat only a confirmed never-started or missing candidate as safe to retry."""
+    if not re.fullmatch(r"roman-platform-romandrive-[0-9a-f]{12}", container_name):
+        return True
+    result = run_command(
+        ["docker", "inspect", "--format", "{{.State.Status}}", container_name],
+        timeout=15,
+        check=False,
+    )
+    if result.returncode == 0:
+        return result.stdout.strip() != "created"
+    error = (result.stdout + "\n" + result.stderr).lower()
+    if "no such object" in error or "no such container" in error:
+        return False
+    return True
+
+
 def _service_container_available(app: dict[str, Any], release: dict[str, Any], *, require_web: bool = True) -> bool:
     commit_sha = release.get("commit_sha")
     image = release.get("image")
@@ -3217,8 +3271,14 @@ def _deploy_service(request: dict[str, Any], app: dict[str, Any]) -> dict[str, A
                 }
                 if not _service_container_available(app, candidate_release):
                     raise DeploymentError("The RomanDrive candidate did not match its fixed network, mount, and resource policy before start.")
+                try:
+                    run_command(["docker", "start", candidate], timeout=30)
+                except Exception:
+                    candidate_started = True
+                    with contextlib.suppress(Exception):
+                        candidate_started = _stateful_web_candidate_may_have_started(candidate)
+                    raise
                 candidate_started = True
-                run_command(["docker", "start", candidate], timeout=30)
             else:
                 candidate_started = True
             _wait_service_container(candidate, int(runtime.get("readiness_timeout_seconds", 180)))
