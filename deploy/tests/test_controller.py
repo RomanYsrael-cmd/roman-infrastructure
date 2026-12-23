@@ -1066,6 +1066,14 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
 
             self.assertTrue(deploy._stateful_web_empty_initial_install_recovery(app, state))
 
+            php_slots = work / "php-tmp" / "sfi_file_sequence_test" / "slot_1.slots"
+            php_slots.parent.mkdir(parents=True)
+            php_slots.write_bytes(b"temporary PHP sequence metadata")
+            self.assertTrue(deploy._stateful_web_empty_initial_install_recovery(app, state))
+            (work / "upload.tmp").write_bytes(b"unclassified temporary data")
+            self.assertFalse(deploy._stateful_web_empty_initial_install_recovery(app, state))
+            (work / "upload.tmp").unlink()
+
             (data / "personal-file.bin").write_bytes(b"test")
             self.assertFalse(deploy._stateful_web_empty_initial_install_recovery(app, state))
             (data / "personal-file.bin").unlink()

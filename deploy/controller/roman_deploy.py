@@ -1465,18 +1465,32 @@ def _stateful_web_empty_initial_install_recovery(app: dict[str, Any], state: dic
     ):
         return False
 
-    def contains_only_directories(path: Path) -> bool:
+    php_temp_slots: list[int] = []
+    php_temp_pattern = re.compile(r"^php-tmp/sfi_file_sequence_[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.slots$")
+
+    def contains_only_directories(path: Path, *, work_root: Path | None = None) -> bool:
         try:
             info = path.lstat()
-            if not stat.S_ISDIR(info.st_mode):
+            if stat.S_ISDIR(info.st_mode):
+                children = list(path.iterdir())
+            elif (
+                work_root is not None
+                and stat.S_ISREG(info.st_mode)
+                and info.st_size <= 256 * 1024
+                and php_temp_pattern.fullmatch(path.relative_to(work_root).as_posix())
+            ):
+                php_temp_slots.append(info.st_size)
+                return len(php_temp_slots) <= 64 and sum(php_temp_slots) <= 1024 * 1024
+            else:
                 return False
-            children = list(path.iterdir())
         except OSError:
             return False
-        return all(contains_only_directories(child) for child in children)
+        return all(contains_only_directories(child, work_root=work_root) for child in children)
 
     storage_root = Path(runtime["storage_root"])
-    if not all(contains_only_directories(storage_root / name) for name in ("data", "work")):
+    data_root = storage_root / "data"
+    work_root = storage_root / "work"
+    if not contains_only_directories(data_root) or not contains_only_directories(work_root, work_root=work_root):
         return False
 
     config_path = Path(runtime["config_root"]) / "config.php"
