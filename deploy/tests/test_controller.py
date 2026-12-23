@@ -886,6 +886,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
     def test_romandrive_registry_explicitly_authorizes_manual_workflow_dispatch(self):
         app = copy.deepcopy(CONFIG["applications"]["romandrive"])
         self.assertEqual(app["workflow_event"], "workflow_dispatch")
+        self.assertEqual(app["runtime_tmp_dir"], "/run/roman-platform")
 
     def test_stateful_web_preflight_allows_first_internal_network_creation_and_keeps_memory_floor(self):
         app = self.app("romandrive")

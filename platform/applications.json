@@ -1418,6 +1418,7 @@
       "workflow_repository": "RomanYsrael-cmd/roman-drive",
       "workflow_path": ".github/workflows/deploy.yml",
       "workflow_event": "workflow_dispatch",
+      "runtime_tmp_dir": "/run/roman-platform",
       "production_branch": "main",
       "environment": "production",
       "deployment_profile": "stateful-web",
