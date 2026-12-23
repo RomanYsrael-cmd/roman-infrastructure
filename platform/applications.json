@@ -1468,6 +1468,9 @@
         "/srv/data"
       ],
       "state_file": "/srv/apps/romandrive/state/romandrive.json",
+      "lock_dir": "/run/lock/roman-platform",
+      "history_file": "/srv/apps/romandrive/logs/deployments.jsonl",
+      "metrics_file": "/srv/apps/monitoring/textfile_collector/romandrive_deploy.prom",
       "runtime": {
         "health": "docker-healthcheck",
         "trusted_domain": "roman-server.tailafb7a7.ts.net",

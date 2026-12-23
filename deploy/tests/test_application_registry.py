@@ -50,6 +50,9 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["runtime"]["nginx_body_root"], "/srv/data/romandrive/work/nginx-body")
         self.assertEqual(app["runtime"]["app_ip"], "172.30.76.3")
         self.assertEqual(app["database"]["network"], "roman-platform-romandrive-database")
+        self.assertEqual(app["lock_dir"], "/run/lock/roman-platform")
+        self.assertEqual(app["history_file"], "/srv/apps/romandrive/logs/deployments.jsonl")
+        self.assertEqual(app["metrics_file"], "/srv/apps/monitoring/textfile_collector/romandrive_deploy.prom")
 
     def test_romandrive_aggregate_budget_counts_all_containers_host_services_and_metrics(self):
         app = self.examples["applications"]["romandrive"]
@@ -81,6 +84,9 @@ class ApplicationRegistryTests(unittest.TestCase):
             ("wrong web resource limit", lambda item: item["runtime"]["web_resources"].update(memory_mb=512)),
             ("wrong Nginx temp root", lambda item: item["runtime"].update(nginx_body_root="/srv/data/other")),
             ("wrong app address", lambda item: item["runtime"].update(app_ip="172.30.76.1")),
+            ("missing deployment lock directory", lambda item: item.pop("lock_dir")),
+            ("unapproved deployment history path", lambda item: item.update(history_file="/srv/apps/other/logs/deployments.jsonl")),
+            ("unapproved deployment metrics path", lambda item: item.update(metrics_file="/srv/apps/other.prom")),
             ("alternate Docker subnet", lambda item: item.update(network_subnet="172.30.77.0/24")),
             ("database network collision", lambda item: item["runtime"].update(database_network="roman-platform-other")),
             ("database subnet changed", lambda item: item["runtime"].update(database_network_subnet="172.30.79.0/24")),
@@ -108,6 +114,9 @@ class ApplicationRegistryTests(unittest.TestCase):
         self.assertEqual(app["app_id"], "romandrive")
         self.assertEqual(app["deployment_profile"], "stateful-web")
         self.assertEqual(app["runtime"]["trusted_domain"], "roman-server.tailafb7a7.ts.net")
+        self.assertEqual(app["lock_dir"], "/run/lock/roman-platform")
+        self.assertEqual(app["history_file"], "/srv/apps/romandrive/logs/deployments.jsonl")
+        self.assertEqual(app["metrics_file"], "/srv/apps/monitoring/textfile_collector/romandrive_deploy.prom")
         self.assertEqual(
             app["allowed_platform_shas"],
             [
