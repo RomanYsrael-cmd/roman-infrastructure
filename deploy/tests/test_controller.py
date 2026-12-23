@@ -43,6 +43,18 @@ CONFIG["applications"]["platform-smoke"] = APP
 
 
 class WorkflowContractTests(unittest.TestCase):
+    def test_roman_drive_authorization_and_build_reuse_registered_windows_runner(self):
+        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "deploy-application.yml").read_text(encoding="utf-8"))
+        text = (ROOT / ".github" / "workflows" / "deploy-application.yml").read_text(encoding="utf-8")
+        expected = '["self-hosted","Windows","X64","romandrive-ci"]'
+        self.assertEqual(text.count(expected), 2)
+        self.assertNotIn("romandrive-ci-linux", text)
+        for job in ("authorize-release", "build-release"):
+            run_scripts = [step.get("run", "") for step in workflow["jobs"][job]["steps"]]
+            self.assertTrue(any("D:\\Apps\\Python314\\python.exe" in script for script in run_scripts))
+        build_scripts = [step.get("run", "") for step in workflow["jobs"]["build-release"]["steps"]]
+        self.assertTrue(any("build_release.py" in script for script in build_scripts))
+
     def test_server_requires_latest_exact_commit_ci_to_pass(self):
         app = dict(APP, required_ci_workflow_file="ci.yml")
         good = {"id": 10, "run_attempt": 1, "head_sha": SHA, "head_branch": "main", "event": "push", "status": "completed", "conclusion": "success", "actor": {"login": "RomanYsrael-cmd"}}
