@@ -31,7 +31,16 @@ def handle_connection(connection: socket.socket, service: QuotaService) -> None:
         request = parse_request(bytes(raw))
         if peer_uid != APP_UID and not (peer_uid == 0 and request["op"] == "status"):
             raise BrokerError("peer is not authorized for this RomanDrive quota operation")
-        result = service.status() if request["op"] == "status" else service.set_configured_quota(request["configured_bytes"])
+        if request["op"] == "status":
+            result = service.status()
+        elif request["op"] == "set_quota":
+            result = service.set_configured_quota(request["configured_bytes"])
+        elif request["op"] == "reserve_write":
+            result = service.reserve_write(request["reserved_bytes"])
+        elif request["op"] == "reserve_all_write":
+            result = service.reserve_write(None)
+        else:
+            result = service.release_write(request["lease_id"])
         response: dict[str, Any] = {"ok": True, "status": result}
     except (BrokerError, OSError, ValueError) as exc:
         response = {"ok": False, "error": str(exc)[:120]}

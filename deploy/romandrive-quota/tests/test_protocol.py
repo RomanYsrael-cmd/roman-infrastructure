@@ -13,12 +13,27 @@ class ProtocolTests(unittest.TestCase):
             {"op": "set_quota", "configured_bytes": 300000000000},
         )
 
+    def test_write_reservations_accept_only_fixed_scope_operations(self):
+        self.assertEqual(
+            parse_request(b'{"op":"reserve_write","reserved_bytes":1024}\n'),
+            {"op": "reserve_write", "reserved_bytes": 1024},
+        )
+        self.assertEqual(parse_request(b'{"op":"reserve_all_write"}\n'), {"op": "reserve_all_write"})
+        self.assertEqual(
+            parse_request(b'{"op":"release_write","lease_id":"0123456789abcdef0123456789abcdef"}\n'),
+            {"op": "release_write", "lease_id": "0123456789abcdef0123456789abcdef"},
+        )
+
     def test_arbitrary_operations_and_extra_fields_are_rejected(self):
         invalid = (
             b'{"op":"shell","command":"id"}\n',
             b'{"op":"status","path":"/"}\n',
             b'{"op":"set_quota","configured_bytes":true}\n',
             b'{"op":"set_quota","configured_bytes":1000000000001}\n',
+            b'{"op":"reserve_write","reserved_bytes":true}\n',
+            b'{"op":"reserve_write","reserved_bytes":0}\n',
+            b'{"op":"reserve_all_write","path":"/srv/data"}\n',
+            b'{"op":"release_write","lease_id":"../etc/passwd"}\n',
             b'{"op":"status"}',
         )
         for request in invalid:

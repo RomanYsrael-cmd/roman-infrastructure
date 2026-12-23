@@ -20,6 +20,45 @@ from romandrive_quota import server
 
 
 class QuotaServiceTests(unittest.TestCase):
+    def test_write_admission_is_atomic_and_rejects_a_second_active_writer(self):
+        service = host.QuotaService()
+        current = {
+            "writes_blocked": False,
+            "kernel_limit_matches_effective": True,
+            "effective_writable_bytes": 5_000_000_000,
+        }
+        stored = []
+        with mock.patch.object(host, "_exclusive_state_lock", return_value=nullcontext()), \
+             mock.patch.object(service, "_status", side_effect=[current, {**current, "active_upload_reservations_bytes": 2_000_000_000}]), \
+             mock.patch.object(host, "_read_write_reservations", side_effect=[[], [{"lease_id": "a" * 32, "reserved_bytes": 2_000_000_000, "expires_at_unix": 9999999999}]]), \
+             mock.patch.object(host, "_atomic_reservations_write", side_effect=lambda reservations: stored.extend(reservations)):
+            lease = service.reserve_write(2_000_000_000)
+        self.assertEqual(lease["reserved_bytes"], 2_000_000_000)
+        self.assertRegex(lease["lease_id"], r"^[0-9a-f]{32}$")
+        self.assertEqual(len(stored), 1)
+        with mock.patch.object(host, "_exclusive_state_lock", return_value=nullcontext()), \
+             mock.patch.object(service, "_status", return_value=current), \
+             mock.patch.object(host, "_read_write_reservations", return_value=[stored[0]]), \
+             mock.patch.object(host, "_atomic_reservations_write") as write_reservations:
+            with self.assertRaises(host.BrokerError):
+                service.reserve_write(1)
+        write_reservations.assert_not_called()
+
+    def test_write_admission_reserves_all_safe_capacity_for_unknown_streams(self):
+        service = host.QuotaService()
+        current = {
+            "writes_blocked": False,
+            "kernel_limit_matches_effective": True,
+            "effective_writable_bytes": 7_000_000_000,
+        }
+        with mock.patch.object(host, "_exclusive_state_lock", return_value=nullcontext()), \
+             mock.patch.object(service, "_status", side_effect=[current, current]), \
+             mock.patch.object(host, "_read_write_reservations", return_value=[]), \
+             mock.patch.object(host, "_atomic_reservations_write") as write_reservations:
+            result = service.reserve_write(None)
+        self.assertEqual(result["reserved_bytes"], 7_000_000_000)
+        self.assertEqual(write_reservations.call_args.args[0][0]["reserved_bytes"], 7_000_000_000)
+
     def _verify_mount_fixture(self, *, options, project_id, inherit, uuid_matches):
         with tempfile.TemporaryDirectory() as temporary_directory:
             mount_path = Path(temporary_directory)
@@ -198,6 +237,7 @@ class QuotaServiceTests(unittest.TestCase):
             "reservation_coverage_verified": False,
             "project_usage_bytes": 2_000,
             "maximum_safe_total_quota_bytes": None,
+            "maximum_safe_kernel_quota_bytes": 1_024,
             "kernel_hard_limit_bytes": host.INITIAL_QUOTA_BYTES,
             "history": [],
         }

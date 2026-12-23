@@ -40,13 +40,16 @@ PROJECT_ID = 42042
 CONFIG_PATH = Path("/etc/roman-platform/romandrive/quota.json")
 STATE_DIR = Path("/var/lib/romandrive-quota")
 STATE_PATH = STATE_DIR / "settings.json"
+RESERVATIONS_PATH = STATE_DIR / "write-reservations.json"
 STATE_LOCK_PATH = STATE_DIR / "operation.lock"
 STATE_OWNER_UID = 0
 STATE_DIR_MODE = 0o750
 STATE_LOCK_MODE = 0o600
-APP_UID = 33  # pinned official Nextcloud Apache image www-data identity
+APP_UID = 33  # RomanDrive pins Nextcloud FPM www-data to this non-root identity
 SOCKET_GROUP_GID = 42042
 MAX_REQUEST_BYTES = 512
+MAX_ACTIVE_WRITE_RESERVATIONS = 1
+WRITE_RESERVATION_TTL_SECONDS = 2 * 60 * 60
 EXT4_SUPER_MAGIC = 0xEF53
 FS_IOC_FSGETXATTR = 0x801C581F
 FS_XFLAG_PROJINHERIT = 0x00000200
@@ -318,6 +321,74 @@ def _atomic_state_write(configured_bytes: int, history: list[dict[str, Any]]) ->
         os.close(directory_fd)
 
 
+def _read_write_reservations() -> list[dict[str, Any]]:
+    """Read and reap the fixed-scope, root-owned write admission leases."""
+    try:
+        info = RESERVATIONS_PATH.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != STATE_OWNER_UID or stat.S_IMODE(info.st_mode) != 0o600:
+            raise BrokerError("write reservation state ownership or mode is unsafe")
+        raw = json.loads(RESERVATIONS_PATH.read_text(encoding="ascii"))
+    except FileNotFoundError:
+        return []
+    except BrokerError:
+        raise
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise BrokerError("write reservation state is unavailable or invalid") from exc
+    if not isinstance(raw, list) or len(raw) > MAX_ACTIVE_WRITE_RESERVATIONS:
+        raise BrokerError("write reservation state schema is invalid")
+    now = int(time.time())
+    active: list[dict[str, Any]] = []
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"lease_id", "reserved_bytes", "expires_at_unix"}
+            or not isinstance(item["lease_id"], str)
+            or len(item["lease_id"]) != 32
+            or any(char not in "0123456789abcdef" for char in item["lease_id"])
+            or isinstance(item["reserved_bytes"], bool)
+            or not isinstance(item["reserved_bytes"], int)
+            or not 1 <= item["reserved_bytes"] <= MAX_CONFIGURED_BYTES
+            or isinstance(item["expires_at_unix"], bool)
+            or not isinstance(item["expires_at_unix"], int)
+            or item["expires_at_unix"] <= 0
+        ):
+            raise BrokerError("write reservation state schema is invalid")
+        if item["expires_at_unix"] > now:
+            active.append(item)
+    if len(active) != len(raw):
+        _atomic_reservations_write(active)
+    return active
+
+
+def _atomic_reservations_write(reservations: list[dict[str, Any]]) -> None:
+    """Persist active write reservations without following a symlink."""
+    if len(reservations) > MAX_ACTIVE_WRITE_RESERVATIONS:
+        raise BrokerError("too many active write reservations")
+    STATE_DIR.mkdir(mode=STATE_DIR_MODE, parents=True, exist_ok=True)
+    directory_info = os.stat(STATE_DIR, follow_symlinks=False)
+    if not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != STATE_OWNER_UID or stat.S_IMODE(directory_info.st_mode) != STATE_DIR_MODE:
+        raise BrokerError("quota state directory ownership or mode is unsafe")
+    temporary = STATE_DIR / f".write-reservations.{secrets.token_hex(12)}.tmp"
+    payload = json.dumps(reservations, sort_keys=True, separators=(",", ":")) + "\n"
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    try:
+        encoded = memoryview(payload.encode("ascii"))
+        while encoded:
+            written = os.write(fd, encoded)
+            if written <= 0:
+                raise BrokerError("write reservation state write did not complete")
+            encoded = encoded[written:]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, RESERVATIONS_PATH)
+    directory_fd = os.open(STATE_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
 class QuotaService:
     """One-operation-at-a-time root broker backend."""
 
@@ -326,6 +397,40 @@ class QuotaService:
 
     def status(self) -> dict[str, Any]:
         with self._lock, _exclusive_state_lock():
+            return self._status()
+
+    def reserve_write(self, requested_bytes: int | None) -> dict[str, Any]:
+        """Atomically admit one known-size or exclusive unknown-size write."""
+        with self._lock, _exclusive_state_lock():
+            current = self._status()
+            if current["writes_blocked"] or current["kernel_limit_matches_effective"] is not True:
+                raise BrokerError("RomanDrive writes are suspended by storage safeguards")
+            reservations = _read_write_reservations()
+            if len(reservations) >= MAX_ACTIVE_WRITE_RESERVATIONS:
+                raise BrokerError("another RomanDrive write is active")
+            available = current["effective_writable_bytes"]
+            if isinstance(available, bool) or not isinstance(available, int) or available <= 0:
+                raise BrokerError("no safe RomanDrive write capacity is available")
+            amount = available if requested_bytes is None else requested_bytes
+            if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0 or amount > available:
+                raise BrokerError("write exceeds the current safe admission budget")
+            lease_id = secrets.token_hex(16)
+            reservations.append({
+                "lease_id": lease_id,
+                "reserved_bytes": amount,
+                "expires_at_unix": int(time.time()) + WRITE_RESERVATION_TTL_SECONDS,
+            })
+            _atomic_reservations_write(reservations)
+            status = self._status()
+            return {"lease_id": lease_id, "reserved_bytes": amount, "status": status}
+
+    def release_write(self, lease_id: str) -> dict[str, Any]:
+        """Release only a broker-issued opaque lease; duplicate release is safe."""
+        with self._lock, _exclusive_state_lock():
+            reservations = _read_write_reservations()
+            remaining = [item for item in reservations if item["lease_id"] != lease_id]
+            if len(remaining) != len(reservations):
+                _atomic_reservations_write(remaining)
             return self._status()
 
     def reconcile_lower_limit(self) -> dict[str, Any]:
@@ -342,8 +447,12 @@ class QuotaService:
         config = _read_config()
         used, hard_limit = _project_quota()
         configured, history = _read_state()
+        active_reservations = _read_write_reservations()
+        active_reserved_bytes = sum(int(item["reserved_bytes"]) for item in active_reservations)
+        configured_pending = config["pending_unallocated_upload_reservations_bytes"]
+        combined_pending = None if configured_pending is None else int(configured_pending) + active_reserved_bytes
 
-        def snapshot() -> tuple[Any, Any, int, int]:
+        def snapshot() -> tuple[Any, Any, int, int, int]:
             fs = os.statvfs(PROJECT_ROOT)
             available_bytes = int(fs.f_bavail) * int(fs.f_frsize)
             result_value = calculate_capacity(CapacityInputs(
@@ -352,13 +461,26 @@ class QuotaService:
                 configured_quota_bytes=configured,
                 protected_headroom_bytes=int(config["protected_headroom_bytes"]),
                 non_romandrive_reserved_growth_bytes=config["non_romandrive_reserved_growth_bytes"],
-                pending_unallocated_upload_reservations_bytes=config["pending_unallocated_upload_reservations_bytes"],
+                pending_unallocated_upload_reservations_bytes=combined_pending,
                 operational_safety_margin_bytes=config["operational_safety_margin_bytes"],
                 reservation_coverage_verified=config["reservation_coverage_verified"],
             ))
-            return fs, result_value, available_bytes, physical_hard_limit_bytes(used, result_value.effective_quota_bytes)
+            # Active admissions reduce what new writes and quota increases may
+            # claim, but the kernel ceiling stays at the safe configured total.
+            # Each admitted stream is separately bounded to its lease, and ext4
+            # remains the last physical boundary if shared free space changes.
+            base_free_budget = max(0, available_bytes - int(config["protected_headroom_bytes"]))
+            if config["non_romandrive_reserved_growth_bytes"] is not None:
+                base_free_budget = max(0, base_free_budget - int(config["non_romandrive_reserved_growth_bytes"]))
+            if configured_pending is not None:
+                base_free_budget = max(0, base_free_budget - int(configured_pending))
+            if config["operational_safety_margin_bytes"] is not None:
+                base_free_budget = max(0, base_free_budget - int(config["operational_safety_margin_bytes"]))
+            safe_physical_total = used if not result_value.inputs_verified else used + base_free_budget
+            physical_ceiling = min(configured, safe_physical_total)
+            return fs, result_value, available_bytes, physical_hard_limit_bytes(used, physical_ceiling), physical_ceiling
 
-        fs, result, available, expected_limit = snapshot()
+        fs, result, available, expected_limit, safe_physical_total = snapshot()
         limit_matches = hard_limit == expected_limit
         writes_blocked = result.writes_blocked or not limit_matches
         return {
@@ -375,12 +497,16 @@ class QuotaService:
             "expected_kernel_hard_limit_bytes": expected_limit,
             "configured_quota_bytes": configured,
             "reservation_coverage_verified": bool(config["reservation_coverage_verified"]),
+            "active_upload_reservations_bytes": active_reserved_bytes,
+            "active_upload_reservation_count": len(active_reservations),
+            "configured_pending_unallocated_upload_reservations_bytes": configured_pending,
             "protected_headroom_bytes": int(config["protected_headroom_bytes"]),
             "non_romandrive_reserved_growth_bytes": config["non_romandrive_reserved_growth_bytes"],
-            "pending_unallocated_upload_reservations_bytes": config["pending_unallocated_upload_reservations_bytes"],
+            "pending_unallocated_upload_reservations_bytes": combined_pending,
             "operational_safety_margin_bytes": config["operational_safety_margin_bytes"],
             "remaining_write_budget_bytes": result.remaining_write_budget_bytes,
             "maximum_safe_total_quota_bytes": result.maximum_safe_total_quota_bytes,
+            "maximum_safe_kernel_quota_bytes": safe_physical_total,
             "effective_quota_bytes": result.effective_quota_bytes,
             "effective_writable_bytes": result.effective_writable_bytes,
             "writes_blocked": writes_blocked,
@@ -409,8 +535,10 @@ class QuotaService:
         previous = int(current["configured_quota_bytes"])
         used = int(current["project_usage_bytes"])
         safe_total = current["maximum_safe_total_quota_bytes"]
-        effective = None if safe_total is None else min(validated, int(safe_total))
-        physical_limit = physical_hard_limit_bytes(used, effective)
+        physical_limit = physical_hard_limit_bytes(
+            used,
+            min(validated, int(current["maximum_safe_kernel_quota_bytes"])),
+        )
         prior_kernel_limit = int(current["kernel_hard_limit_bytes"])
         history = list(current["history"])
         history.append({
