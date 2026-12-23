@@ -49,6 +49,7 @@ APP_UID = 33  # RomanDrive pins Nextcloud FPM www-data to this non-root identity
 SOCKET_GROUP_GID = 42042
 MAX_REQUEST_BYTES = 512
 MAX_ACTIVE_WRITE_RESERVATIONS = 1
+MAX_WRITE_RESERVATION_STATE_RECORDS = 128
 WRITE_RESERVATION_TTL_SECONDS = 2 * 60 * 60
 EXT4_SUPER_MAGIC = 0xEF53
 FS_IOC_FSGETXATTR = 0x801C581F
@@ -334,7 +335,7 @@ def _read_write_reservations() -> list[dict[str, Any]]:
         raise
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise BrokerError("write reservation state is unavailable or invalid") from exc
-    if not isinstance(raw, list) or len(raw) > MAX_ACTIVE_WRITE_RESERVATIONS:
+    if not isinstance(raw, list) or len(raw) > MAX_WRITE_RESERVATION_STATE_RECORDS:
         raise BrokerError("write reservation state schema is invalid")
     now = int(time.time())
     active: list[dict[str, Any]] = []
@@ -355,6 +356,8 @@ def _read_write_reservations() -> list[dict[str, Any]]:
             raise BrokerError("write reservation state schema is invalid")
         if item["expires_at_unix"] > now:
             active.append(item)
+    if len(active) > MAX_ACTIVE_WRITE_RESERVATIONS:
+        raise BrokerError("write reservation state contains too many active leases")
     if len(active) != len(raw):
         _atomic_reservations_write(active)
     return active

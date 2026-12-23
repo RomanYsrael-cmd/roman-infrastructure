@@ -74,6 +74,25 @@ class QuotaServiceTests(unittest.TestCase):
                 self.assertEqual(host._read_write_reservations(), [live])
                 self.assertEqual(json.loads(lease_file.read_text(encoding="ascii")), [live])
 
+    def test_multiple_live_write_admissions_remain_fail_closed(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_directory = Path(temporary_directory)
+            state_directory.chmod(0o750)
+            lease_file = state_directory / "write-reservations.json"
+            now = int(host.time.time()) + 60
+            active = [
+                {"lease_id": "a" * 32, "reserved_bytes": 100, "expires_at_unix": now},
+                {"lease_id": "b" * 32, "reserved_bytes": 200, "expires_at_unix": now},
+            ]
+            lease_file.write_text(json.dumps(active), encoding="ascii")
+            lease_file.chmod(0o600)
+            with mock.patch.object(host, "STATE_DIR", state_directory), \
+                 mock.patch.object(host, "RESERVATIONS_PATH", lease_file), \
+                 mock.patch.object(host, "STATE_OWNER_UID", os.geteuid()):
+                with self.assertRaises(host.BrokerError):
+                    host._read_write_reservations()
+                self.assertEqual(json.loads(lease_file.read_text(encoding="ascii")), active)
+
     def test_live_write_admission_can_be_renewed_but_expired_lease_cannot(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             state_directory = Path(temporary_directory)
