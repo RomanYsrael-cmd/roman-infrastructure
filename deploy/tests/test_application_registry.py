@@ -123,6 +123,7 @@ class ApplicationRegistryTests(unittest.TestCase):
                 "23911b5267483dc7eaf75183e4da90388edb0e73",
                 "79ce1ace7c44a5bda9e8bf034a6f166b68fdde74",
                 "e27d95b7f1df91b9b60680c60ebe0afea0cbf24f",
+                "c25ada86d9347330853d0562e74cd4a0c50934d0",
             ],
         )
         self.assertEqual(app["resources"], {"cpu_cores": 0.5, "memory_mb": 512, "pids_limit": 128})
