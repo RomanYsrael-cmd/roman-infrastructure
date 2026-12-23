@@ -885,7 +885,7 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
 
     def test_stateful_web_preflight_allows_first_internal_network_creation_and_keeps_memory_floor(self):
         app = self.app("romandrive")
-        missing_network = subprocess.CompletedProcess([], 1, "", "Error: No such network: roman-platform-romandrive")
+        missing_network = subprocess.CompletedProcess([], 1, "", "Error response from daemon: network roman-platform-romandrive not found")
         def resolve_test_path(value):
             if value == "/srv/apps":
                 return "C:\\srv\\apps"
@@ -913,6 +913,13 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
              mock.patch.object(deploy, "run_command", return_value=missing_network):
             with self.assertRaisesRegex(deploy.DeploymentError, "available memory"):
                 deploy.preflight(app)
+
+    def test_docker_network_missing_detection_is_name_scoped_and_fail_closed(self):
+        expected = "roman-platform-romandrive"
+        self.assertTrue(deploy._docker_network_not_found(f"Error: No such network: {expected}", expected))
+        self.assertTrue(deploy._docker_network_not_found(f"Error response from daemon: network {expected} not found", expected))
+        self.assertFalse(deploy._docker_network_not_found("Error response from daemon: network another-app not found", expected))
+        self.assertFalse(deploy._docker_network_not_found("permission denied while connecting to Docker", expected))
 
     def test_romandrive_cron_unit_uses_a_separate_bounded_container(self):
         app = {
