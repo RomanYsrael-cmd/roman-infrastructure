@@ -25,6 +25,13 @@
     provision_romanlms_production_alerts: false
     install_tesda_tools: false
     provision_tesda_tools_alerts: false
+    install_romandrive_monitoring: false
+    provision_romandrive_alerts: false
+    install_romandrive_quota_broker: false
+    activate_romandrive_quota_broker: false
+    install_romandrive_network_guard: false
+    install_romandrive_backup_adapter: false
+    activate_romandrive_backup_timer: false
     tesda_tools_network_name: roman-platform-tesda-tools
     tesda_tools_network_subnet: 172.30.75.0/24
     tesda_tools_network_gateway: 172.30.75.1
@@ -70,6 +77,402 @@
           - ansible_mounts | selectattr('mount', 'equalto', '/srv/data') | list | length == 1
         fail_msg: /srv/databases or /srv/data is not mounted; Phase 6 remains closed.
       when: install_romanlms_phase6 | bool
+
+    - name: Require explicit broker installation before activation
+      ansible.builtin.assert:
+        that:
+          - not (activate_romandrive_quota_broker | bool) or (install_romandrive_quota_broker | bool)
+          - not (activate_romandrive_quota_broker | bool) or (install_romandrive_network_guard | bool)
+        fail_msg: RomanDrive quota broker activation requires the separately selected installation tasks.
+      tags: [romandrive-quota]
+
+    - name: Require explicit RomanDrive backup adapter installation before timer activation
+      ansible.builtin.assert:
+        that:
+          - not (activate_romandrive_backup_timer | bool) or (install_romandrive_backup_adapter | bool)
+        fail_msg: RomanDrive backup timer activation requires its separately selected installation tasks.
+      tags: [romandrive-backup]
+
+    - name: Verify the fixed RomanDrive encrypted backup adapter package
+      ansible.builtin.command:
+        argv:
+          - sha256sum
+          - --check
+          - "{{ platform_repo_root }}/deploy/romandrive-backup/SHA256SUMS"
+        chdir: "{{ platform_repo_root }}/deploy/romandrive-backup"
+      register: romandrive_backup_package_check
+      changed_when: false
+      when: install_romandrive_backup_adapter | bool
+      tags: [romandrive-backup]
+
+    - name: Create the fixed RomanDrive backup adapter directory
+      ansible.builtin.file:
+        path: /usr/local/libexec/roman-platform
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: install_romandrive_backup_adapter | bool
+      tags: [romandrive-backup]
+
+    - name: Create the private RomanDrive backup staging directory
+      ansible.builtin.file:
+        path: /var/lib/roman-platform/romandrive-backup
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      when: install_romandrive_backup_adapter | bool
+      tags: [romandrive-backup]
+
+    - name: Install the fixed-scope RomanDrive encrypted backup adapter
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-backup/adapter.py"
+        dest: /usr/local/libexec/roman-platform/romandrive-backup
+        owner: root
+        group: root
+        mode: "0750"
+      when: install_romandrive_backup_adapter | bool
+      tags: [romandrive-backup]
+
+    - name: Install the RomanDrive encrypted backup service and daily timer
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-backup/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - roman-platform-romandrive-backup.service
+        - roman-platform-romandrive-backup.timer
+      when: install_romandrive_backup_adapter | bool
+      notify: Reload systemd manager
+      tags: [romandrive-backup]
+
+    - name: Verify RomanDrive encrypted backup destination before timer activation
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, /usr/local/libexec/roman-platform/romandrive-backup, preflight]
+      register: romandrive_backup_preflight
+      changed_when: false
+      when: activate_romandrive_backup_timer | bool
+      tags: [romandrive-backup]
+
+    - name: Require a reachable encrypted off-host RomanDrive backup repository
+      ansible.builtin.assert:
+        that:
+          - (romandrive_backup_preflight.stdout | from_json).ok | bool
+          - (romandrive_backup_preflight.stdout | from_json).off_host | bool
+          - (romandrive_backup_preflight.stdout | from_json).encrypted | bool
+          - (romandrive_backup_preflight.stdout | from_json).repository_available | bool
+        fail_msg: RomanDrive backup scheduling remains closed until the independent encrypted repository is ready.
+      when: activate_romandrive_backup_timer | bool
+      tags: [romandrive-backup]
+
+    - name: Activate the preflighted RomanDrive daily encrypted backup timer
+      ansible.builtin.systemd_service:
+        name: roman-platform-romandrive-backup.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: activate_romandrive_backup_timer | bool
+      tags: [romandrive-backup]
+
+    - name: Verify the fixed RomanDrive upload guard source checksum
+      ansible.builtin.command:
+        argv:
+          - sha256sum
+          - --check
+          - "{{ platform_repo_root }}/deploy/romandrive_network_guard/SHA256SUMS"
+        chdir: "{{ platform_repo_root }}/deploy/romandrive_network_guard"
+      register: romandrive_network_guard_package_check
+      changed_when: false
+      when: install_romandrive_network_guard | bool
+      tags: [romandrive-network-guard, romandrive-quota]
+
+    - name: Install the fixed RomanDrive upload bandwidth guard
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive_network_guard/guard.py"
+        dest: /opt/roman-platform/bin/romandrive-network-guard.py
+        owner: root
+        group: root
+        mode: "0750"
+      when: install_romandrive_network_guard | bool
+      tags: [romandrive-network-guard, romandrive-quota]
+
+    - name: Read the RomanDrive HDD mount identity before broker activation
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - --noheadings
+          - --raw
+          - --output
+          - UUID,FSTYPE,OPTIONS
+          - --target
+          - /srv/data
+      register: romandrive_quota_mount
+      changed_when: false
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Require the exact ext4 backing HDD identity
+      ansible.builtin.assert:
+        that:
+          - romandrive_quota_mount.stdout.split() | length == 3
+          - romandrive_quota_mount.stdout.split()[0] == 'dd635258-6475-4588-b5c5-5de99eeed185'
+          - romandrive_quota_mount.stdout.split()[1] == 'ext4'
+        fail_msg: RomanDrive storage activation requires the registered HDD mounted as ext4.
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Inspect the fixed RomanDrive storage group ID
+      ansible.builtin.command:
+        argv: [getent, group, '42045']
+      register: romandrive_storage_group_lookup
+      changed_when: false
+      failed_when: romandrive_storage_group_lookup.rc not in [0, 2]
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Require the RomanDrive storage group ID to be unused or correctly assigned
+      ansible.builtin.assert:
+        that:
+          - romandrive_storage_group_lookup.rc == 2 or romandrive_storage_group_lookup.stdout.split(':')[0] == 'romandrive-storage'
+        fail_msg: GID 42045 belongs to another group; RomanDrive storage initialization is blocked.
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Create the fixed RomanDrive storage group
+      ansible.builtin.group:
+        name: romandrive-storage
+        gid: 42045
+        system: true
+        state: present
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Verify the fixed RomanDrive storage provisioner checksum
+      ansible.builtin.command:
+        argv:
+          - sha256sum
+          - --check
+          - "{{ platform_repo_root }}/deploy/romandrive-storage/SHA256SUMS"
+        chdir: "{{ platform_repo_root }}/deploy/romandrive-storage"
+      register: romandrive_storage_package_check
+      changed_when: false
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Inspect the Roman Platform helper directory before RomanDrive provisioning
+      ansible.builtin.stat:
+        path: /opt/roman-platform/bin
+        follow: false
+      register: romandrive_helper_directory
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Require an existing root-owned Roman Platform helper directory
+      ansible.builtin.assert:
+        that:
+          - romandrive_helper_directory.stat.exists
+          - romandrive_helper_directory.stat.isdir
+          - not (romandrive_helper_directory.stat.islnk | default(false))
+          - romandrive_helper_directory.stat.uid == 0
+        fail_msg: The RomanDrive provisioner requires the existing canonical root-owned helper directory.
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Install the fixed RomanDrive storage provisioner
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-storage/provision.py"
+        dest: /opt/roman-platform/bin/romandrive-storage-provisioner
+        owner: root
+        group: root
+        mode: "0750"
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Install the fixed RomanDrive image provisioner
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-storage/provision_image.py"
+        dest: /opt/roman-platform/bin/romandrive-storage-image-provisioner
+        owner: root
+        group: root
+        mode: "0750"
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Prepare or verify the fully allocated RomanDrive storage image
+      ansible.builtin.command:
+        argv: [/opt/roman-platform/bin/romandrive-storage-image-provisioner]
+      register: romandrive_storage_image_initialize
+      changed_when: romandrive_storage_image_initialize.stdout == 'created'
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Install the fixed RomanDrive image mount unit
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-storage/srv-data-romandrive.mount"
+        dest: /etc/systemd/system/srv-data-romandrive.mount
+        owner: root
+        group: root
+        mode: "0644"
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Reload systemd and mount the fixed RomanDrive image
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        name: srv-data-romandrive.mount
+        enabled: true
+        state: started
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Initialize the fixed RomanDrive project and initial quota
+      ansible.builtin.command:
+        argv: [/opt/roman-platform/bin/romandrive-storage-provisioner]
+      register: romandrive_storage_initialize
+      changed_when: romandrive_storage_initialize.stdout == 'changed'
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Read the fixed RomanDrive project attributes
+      ansible.builtin.command:
+        argv: [lsattr, -d, -p, --, "{{ item }}"]
+      register: romandrive_quota_project_attributes
+      changed_when: false
+      loop:
+        - /srv/data/romandrive
+        - /srv/data/romandrive/data
+        - /srv/data/romandrive/work
+        - /srv/data/romandrive/lost+found
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Require project ID 42042 and inheritance on every RomanDrive directory
+      ansible.builtin.assert:
+        that:
+          - item.stdout.split() | length >= 3
+          - item.stdout.split()[0] == '42042'
+          - "'P' in item.stdout.split()[1]"
+        fail_msg: RomanDrive requires project ID 42042 with inheritance on the project root, data, work, and lost+found.
+      loop: "{{ romandrive_quota_project_attributes.results | default([]) }}"
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Create the fixed RomanDrive broker group
+      ansible.builtin.group:
+        name: romandrive-broker
+        gid: 42042
+        system: true
+        state: present
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Create root-owned RomanDrive broker directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /opt/roman-drive/quota-broker/romandrive_quota, mode: "0755" }
+        - { path: /etc/roman-platform/romandrive, mode: "0750" }
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Verify the fixed RomanDrive broker package checksums before installation
+      ansible.builtin.command:
+        argv:
+          - sha256sum
+          - --check
+          - "{{ platform_repo_root }}/deploy/romandrive-quota/SHA256SUMS"
+        chdir: "{{ platform_repo_root }}/deploy/romandrive-quota/package/romandrive_quota"
+      register: romandrive_quota_package_check
+      changed_when: false
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Install the fixed RomanDrive quota broker package
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-quota/package/romandrive_quota/{{ item }}"
+        dest: "/opt/roman-drive/quota-broker/romandrive_quota/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - __init__.py
+        - __main__.py
+        - guard.py
+        - host.py
+        - model.py
+        - protocol.py
+        - server.py
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Create the default fail-closed RomanDrive quota policy only when absent
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-quota/quota.example.json"
+        dest: /etc/roman-platform/romandrive/quota.json
+        owner: root
+        group: root
+        mode: "0600"
+        force: false
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Require root-only RomanDrive quota policy permissions
+      ansible.builtin.stat:
+        path: /etc/roman-platform/romandrive/quota.json
+      register: romandrive_quota_policy_file
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Reject an unsafe RomanDrive quota policy file
+      ansible.builtin.assert:
+        that:
+          - romandrive_quota_policy_file.stat.isreg
+          - romandrive_quota_policy_file.stat.uid == 0
+          - romandrive_quota_policy_file.stat.mode == '0600'
+        fail_msg: The RomanDrive quota policy must be a root-owned regular file with mode 0600.
+      when: install_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Install RomanDrive quota broker systemd units
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/romandrive-quota/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - romandrive-quota.socket
+        - romandrive-quota.service
+        - romandrive-quota-guard.service
+        - romandrive-quota-guard.timer
+      when: install_romandrive_quota_broker | bool
+      notify: Reload systemd manager
+      tags: [romandrive-quota]
+
+    - name: Activate the guarded RomanDrive quota broker socket
+      ansible.builtin.systemd_service:
+        name: romandrive-quota.socket
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
+
+    - name: Activate the downward-only RomanDrive quota guard timer
+      ansible.builtin.systemd_service:
+        name: romandrive-quota-guard.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: activate_romandrive_quota_broker | bool
+      tags: [romandrive-quota]
 
     - name: Require the PostgreSQL data mount for TESDA Tools
       ansible.builtin.assert:
@@ -678,6 +1081,16 @@
         backup: true
       tags: [romanlms-recovery-controller]
 
+    - name: Install the RomanDrive PostgreSQL first-init role adapter
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/controller/romandrive-db-init.sh"
+        dest: "{{ platform_root }}/controller/romandrive-db-init.sh"
+        owner: root
+        group: root
+        mode: "0444"
+        backup: true
+      tags: [romanlms-recovery-controller, roman-platform-romandrive]
+
     - name: Install the universal application registry validator
       ansible.builtin.copy:
         src: "{{ platform_repo_root }}/deploy/controller/application_registry.py"
@@ -742,6 +1155,39 @@
         group: root
         mode: "0750"
       tags: [tesda-tools-monitoring]
+
+    - name: Install the RomanDrive privacy-safe metrics collector
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/monitoring/collect_romandrive.py"
+        dest: "{{ platform_root }}/bin/collect-romandrive-metrics"
+        owner: root
+        group: root
+        mode: "0750"
+      when: install_romandrive_monitoring | bool
+      tags: [romandrive-monitoring]
+
+    - name: Install the RomanDrive metrics collection service and timer
+      ansible.builtin.copy:
+        src: "{{ platform_repo_root }}/deploy/monitoring/systemd/{{ item.src }}"
+        dest: "/etc/systemd/system/{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - { src: "romandrive-metrics.service", dest: "roman-platform-romandrive-metrics.service" }
+        - { src: "romandrive-metrics.timer", dest: "roman-platform-romandrive-metrics.timer" }
+      when: install_romandrive_monitoring | bool
+      notify: Reload systemd manager
+      tags: [romandrive-monitoring]
+
+    - name: Enable the RomanDrive metrics timer
+      ansible.builtin.systemd_service:
+        name: roman-platform-romandrive-metrics.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: install_romandrive_monitoring | bool
+      tags: [romandrive-monitoring]
 
     - name: Install the isolated Phase 6 restore bootstrap
       ansible.builtin.copy:
@@ -997,6 +1443,7 @@
         {{ '--include-phase6' if install_romanlms_phase6 | bool else '' }}
         {{ '--include-production' if provision_romanlms_production_alerts | bool else '' }}
         {{ '--include-tesda-tools' if provision_tesda_tools_alerts | bool else '' }}
+        {{ '--include-romandrive' if provision_romandrive_alerts | bool else '' }}
       register: deployment_alert_setup
       changed_when: "'changed=true' in deployment_alert_setup.stdout"
       tags: [tesda-tools-monitoring]

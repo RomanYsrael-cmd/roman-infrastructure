@@ -11,7 +11,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "deploy" / "scripts"))
-from verify_release_request import AuthorizationError, authorize  # noqa: E402
+from verify_release_request import AuthorizationError, _authorized_operation, authorize  # noqa: E402
 
 
 class ReleaseAuthorizationTests(unittest.TestCase):
@@ -85,6 +85,14 @@ class ReleaseAuthorizationTests(unittest.TestCase):
         self.assertEqual(value["source_sha"], self.source_sha)
         self.assertEqual(value["environment"], "production")
         self.assertEqual(value["release_runner"], "self-hosted")
+
+    def test_stateful_web_uses_only_the_service_deploy_and_rollback_operations(self) -> None:
+        app = {"deployment_profile": "stateful-web"}
+        self.assertTrue(_authorized_operation(app, "deploy-service", ""))
+        self.assertTrue(_authorized_operation(app, "rollback-service", ""))
+        for operation in ("deploy", "rollback", "deploy-stack", "rollback-stack", "verify", "validate-database"):
+            with self.subTest(operation=operation):
+                self.assertFalse(_authorized_operation(app, operation, ""))
 
     def test_runner_selection_requires_registered_fallback_and_is_never_overridden_automatically(self) -> None:
         from application_registry import validate_registry

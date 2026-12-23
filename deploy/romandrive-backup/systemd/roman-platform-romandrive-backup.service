@@ -1,0 +1,42 @@
+[Unit]
+Description=Create an encrypted RomanDrive backup
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/roman-platform/romandrive-backup scheduled-snapshot
+TimeoutStartSec=2h
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+StateDirectory=roman-platform/romandrive-backup
+StateDirectoryMode=0700
+ReadWritePaths=/run/lock/roman-platform
+TasksMax=8
+MemoryMax=256M
+CPUQuota=20%
+CPUWeight=10
+IOWeight=10
+Nice=10
+
+[Install]

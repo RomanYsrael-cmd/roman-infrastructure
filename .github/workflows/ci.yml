@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   validate-and-smoke:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, roman-infrastructure-ci-linux]
     timeout-minutes: 15
     services:
       postgres:
@@ -49,8 +49,17 @@ jobs:
         if: ${{ steps.changes.outputs.controller == 'true' || steps.changes.outputs.configuration == 'true' || steps.changes.outputs.workflow == 'true' }}
         working-directory: deploy/tests
         run: |
-          python3 -m py_compile ../controller/roman_deploy.py ../controller/application_registry.py ../controller/forward_migration_plan.py ../controller/romanlms_ci_gate.py ../controller/oidc_provenance.py ../scripts/build_release.py ../scripts/build_artifact.py ../scripts/verify_release_request.py test_controller.py test_application_registry.py test_romanlms_ci_gate.py test_oidc_provenance.py test_release_authorization.py test_build_artifact.py
-          python3 -m unittest test_application_registry test_forward_migration_plan test_romanlms_ci_gate test_oidc_provenance test_release_authorization test_build_artifact test_controller.WorkflowContractTests test_controller.RequestValidationTests test_controller.RomanLmsContainerPolicyTests test_controller.FlywayMigrationPolicyTests test_controller.StackDeploymentTests test_controller.RomanLmsProductionPolicyTests test_controller.WorkflowOriginTests test_controller.ImageProvenanceTests test_controller.AuditLogRedactionTests -v
+          python3 -m py_compile ../controller/roman_deploy.py ../controller/application_registry.py ../controller/forward_migration_plan.py ../controller/romanlms_ci_gate.py ../controller/oidc_provenance.py ../scripts/build_release.py ../scripts/build_artifact.py ../scripts/verify_release_request.py test_build_release.py test_controller.py test_application_registry.py test_romanlms_ci_gate.py test_oidc_provenance.py test_release_authorization.py test_build_artifact.py
+          python3 -m unittest test_build_release test_application_registry test_forward_migration_plan test_romanlms_ci_gate test_oidc_provenance test_release_authorization test_build_artifact test_controller.WorkflowContractTests test_controller.RequestValidationTests test_controller.RomanLmsContainerPolicyTests test_controller.FlywayMigrationPolicyTests test_controller.StackDeploymentTests test_controller.RomanLmsProductionPolicyTests test_controller.WorkflowOriginTests test_controller.ImageProvenanceTests test_controller.AuditLogRedactionTests -v
+
+      - name: Test RomanDrive quota broker and host provisioning policy
+        if: ${{ steps.changes.outputs.controller == 'true' || steps.changes.outputs.ansible == 'true' }}
+        env:
+          PYTHONPATH: deploy/romandrive-quota/package
+        run: |
+          python3 -m unittest discover -s deploy/romandrive-quota/tests -v
+          python3 -m unittest discover -s deploy/tests -p 'test_romandrive_quota_provisioning.py' -v
+          bash deploy/tests/run_romandrive_ext4_project_quota_integration.sh
 
       - name: Exercise dynamic Flyway plans against disposable PostgreSQL
         if: ${{ steps.changes.outputs.controller == 'true' || steps.changes.outputs.configuration == 'true' }}
@@ -79,16 +88,50 @@ jobs:
 
       - name: Validate opt-in Ansible bootstrap syntax
         if: ${{ steps.changes.outputs.ansible == 'true' }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+
+      - name: Install isolated Ansible syntax-check dependency
+        if: ${{ steps.changes.outputs.ansible == 'true' }}
         run: |
           python3 -m pip install --disable-pip-version-check --no-input ansible-core==2.22.0
           ansible-playbook --syntax-check -i 'roman_servers,' deploy/ansible/install.yml
+
+      - name: Test RomanDrive upload bandwidth guard
+        if: ${{ steps.changes.outputs.controller == 'true' || steps.changes.outputs.ansible == 'true' }}
+        working-directory: deploy/tests
+        run: PYTHONPATH=../.. python3 -m unittest test_romandrive_network_guard -v
+
+      - name: Test the encrypted RomanDrive backup adapter with pinned Restic
+        if: ${{ steps.changes.outputs.backup == 'true' || steps.changes.outputs.ansible == 'true' }}
+        run: |
+          set -euo pipefail
+          (cd deploy/romandrive-backup && sha256sum --check SHA256SUMS)
+          archive="$RUNNER_TEMP/restic_0.20.0_linux_amd64.bz2"
+          binary="$RUNNER_TEMP/restic_0.20.0_linux_amd64"
+          curl --fail --silent --show-error --location \
+            https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2 \
+            --output "$archive"
+          printf '%s  %s\n' \
+            0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7 "$archive" | sha256sum --check
+          python3 - "$archive" "$binary" <<'PY'
+          import bz2
+          import shutil
+          import sys
+
+          with bz2.open(sys.argv[1], "rb") as compressed, open(sys.argv[2], "wb") as restic:
+              shutil.copyfileobj(compressed, restic)
+          PY
+          chmod 0755 "$binary"
+          ROMANDRIVE_TEST_RESTIC="$binary" python3 -m unittest discover -s deploy/romandrive-backup/tests -v
 
       - name: Run focused monitoring regression checks
         if: ${{ steps.changes.outputs.monitoring == 'true' }}
         working-directory: deploy/tests
         run: |
           python3 -m py_compile ../monitoring/*.py
-          PYTHONPATH=../.. python3 -m unittest test_controller.GrafanaAlertProvisioningTests test_controller.ProductionMetricsTests test_phase6_monitoring.Phase6MonitoringTests test_tesda_tools_monitoring.TesdaToolsMonitoringTests -v
+          PYTHONPATH=../.. python3 -m unittest test_controller.GrafanaAlertProvisioningTests test_controller.ProductionMetricsTests test_phase6_monitoring.Phase6MonitoringTests test_tesda_tools_monitoring.TesdaToolsMonitoringTests test_romandrive_monitoring.RomanDriveMonitoringTests -v
 
       - name: Run Cloudflare proxy tests
         if: ${{ steps.changes.outputs.cloudflare == 'true' }}

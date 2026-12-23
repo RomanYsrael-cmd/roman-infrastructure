@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "filesystem_uuid": "4b49e434-9887-4cf0-a04c-4e97ed76f998",
+  "project_root": "/srv/data/romandrive",
+  "project_id": 42042,
+  "protected_headroom_bytes": 100000000000,
+  "non_romandrive_reserved_growth_bytes": 0,
+  "pending_unallocated_upload_reservations_bytes": 0,
+  "operational_safety_margin_bytes": 10000000000,
+  "reservation_coverage_verified": true
+}

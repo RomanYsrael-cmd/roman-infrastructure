@@ -1,0 +1,15 @@
+[Unit]
+Description=RomanDrive fixed-scope quota broker socket
+Before=romandrive-quota.service
+
+[Socket]
+ListenStream=/run/roman-platform/romandrive-quota/broker.sock
+SocketUser=root
+SocketGroup=romandrive-broker
+SocketMode=0660
+DirectoryMode=0711
+RemoveOnStop=true
+Service=romandrive-quota.service
+
+[Install]
+WantedBy=sockets.target

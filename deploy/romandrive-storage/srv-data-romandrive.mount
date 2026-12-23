@@ -1,0 +1,13 @@
+[Unit]
+Description=RomanDrive preallocated ext4 storage volume
+Requires=srv-data.mount
+After=srv-data.mount
+
+[Mount]
+What=/srv/data/romandrive-storage.img
+Where=/srv/data/romandrive
+Type=ext4
+Options=loop,prjquota,nosuid,nodev
+
+[Install]
+WantedBy=local-fs.target

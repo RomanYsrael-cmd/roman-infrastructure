@@ -1411,6 +1411,166 @@
       "storage_root": "/srv/apps/tesda-tools",
       "minimum_free_gib": 10,
       "minimum_cpu_cores": 2
+    },
+    "romandrive": {
+      "app_id": "romandrive",
+      "repository": "RomanYsrael-cmd/roman-drive",
+      "workflow_repository": "RomanYsrael-cmd/roman-drive",
+      "workflow_path": ".github/workflows/deploy.yml",
+      "production_branch": "main",
+      "environment": "production",
+      "deployment_profile": "stateful-web",
+      "strategy": "maintenance",
+      "authorized_actors": [
+        "RomanYsrael-cmd"
+      ],
+      "allowed_platform_shas": [
+        "23911b5267483dc7eaf75183e4da90388edb0e73",
+        "79ce1ace7c44a5bda9e8bf034a6f166b68fdde74"
+      ],
+      "reusable_workflow_path": "RomanYsrael-cmd/roman-infrastructure/.github/workflows/deploy-application.yml",
+      "required_ci_workflow_file": "ci.yml",
+      "image_package_repository": "RomanYsrael-cmd/roman-drive",
+      "image_source_repository": "RomanYsrael-cmd/roman-drive",
+      "image_revision_mode": "caller",
+      "image_namespace": "ghcr.io/romanysrael-cmd/roman-drive",
+      "provenance_mode": "github-oidc",
+      "build": {
+        "components": {
+          "main": {
+            "context": ".",
+            "dockerfile": "Dockerfile"
+          }
+        }
+      },
+      "resources": {
+        "cpu_cores": 0.5,
+        "memory_mb": 512,
+        "pids_limit": 128
+      },
+      "container_network": "roman-platform-romandrive",
+      "container_network_mode": "bridge",
+      "container_publish": false,
+      "network_subnet": "172.30.76.0/24",
+      "route_file": "/etc/roman-platform/nginx/active-romandrive.conf",
+      "route_health_url": "http://127.0.0.1:18110/status.php",
+      "nginx_site": {
+        "site_file": "/etc/nginx/conf.d/roman-platform-app-romandrive.conf",
+        "listen_address": "127.0.0.1",
+        "listen_port": 18110
+      },
+      "health_path": "/status.php",
+      "expected_health_text": "\"installed\":true",
+      "readiness_timeout_seconds": 240,
+      "required_mounts": [
+        "/srv/apps",
+        "/srv/databases",
+        "/srv/data"
+      ],
+      "state_file": "/srv/apps/romandrive/state/romandrive.json",
+      "runtime": {
+        "health": "docker-healthcheck",
+        "trusted_domain": "roman-server.tailafb7a7.ts.net",
+        "network": "roman-platform-romandrive",
+        "database_network": "roman-platform-romandrive-database",
+        "network_subnet": "172.30.76.0/24",
+        "database_network_subnet": "172.30.78.0/24",
+        "upload_guard_bridge": "br-romandrive",
+        "upload_guard_mac": "02:42:ac:1e:4c:03",
+        "app_ip": "172.30.76.3",
+        "app_fpm_port": 9000,
+        "app_database_ip": "172.30.78.3",
+        "web_ip": "172.30.76.4",
+        "web_http_port": 8080,
+        "web_resources": {
+          "cpu_cores": 0.05,
+          "memory_mb": 48,
+          "pids_limit": 12
+        },
+        "storage_root": "/srv/data/romandrive",
+        "storage_container_path": "/var/lib/romandrive",
+        "nginx_body_root": "/srv/data/romandrive/work/nginx-body",
+        "nginx_body_container_path": "/var/lib/romandrive/work/nginx-body",
+        "html_root": "/srv/apps/romandrive/html",
+        "html_container_path": "/var/www/html",
+        "config_root": "/srv/apps/romandrive/config",
+        "config_container_path": "/var/www/html/config",
+        "filesystem_uuid": "4b49e434-9887-4cf0-a04c-4e97ed76f998",
+        "backing_filesystem_uuid": "dd635258-6475-4588-b5c5-5de99eeed185",
+        "storage_image_path": "/srv/data/romandrive-storage.img",
+        "storage_image_bytes": 510000000000,
+        "storage_device_path": "/dev/disk/by-uuid/dd635258-6475-4588-b5c5-5de99eeed185",
+        "storage_read_bps": 20000000,
+        "storage_write_bps": 10000000,
+        "cron_storage_read_bps": 10000000,
+        "cron_storage_write_bps": 5000000,
+        "project_id": 42042,
+        "storage_gid": 42045,
+        "quota_broker_socket": "/run/roman-platform/romandrive-quota/broker.sock",
+        "quota_broker_container_path": "/run/romandrive-quota/broker.sock",
+        "quota_broker_gid": 42042,
+        "secret_gid": 42043,
+        "app_db_password_file": "/etc/roman-platform/romandrive/postgres-app-password",
+        "nextcloud_admin_user_file": "/etc/roman-platform/romandrive/nextcloud-admin-user",
+        "nextcloud_admin_password_file": "/etc/roman-platform/romandrive/nextcloud-admin-password",
+        "container_resources": {
+          "cpu_cores": 0.25,
+          "memory_mb": 256,
+          "pids_limit": 40
+        },
+        "cron_resources": {
+          "cpu_cores": 0.05,
+          "memory_mb": 64,
+          "pids_limit": 16
+        },
+        "backup_adapter": "external-encrypted-restic",
+        "private_pilot_without_offsite_backup": true,
+        "uid": 33,
+        "gid": 33,
+        "readiness_timeout_seconds": 240,
+        "env_file": "/etc/roman-platform/romandrive/runtime.env"
+      },
+      "database": {
+        "engine": "postgresql",
+        "migration_adapter": "nextcloud-occ",
+        "backup_adapter": "external-encrypted-restic",
+        "image": "docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5",
+        "container_name": "roman-platform-romandrive-postgres",
+        "network": "roman-platform-romandrive-database",
+        "network_subnet": "172.30.78.0/24",
+        "network_ip": "172.30.78.4",
+        "storage_root": "/srv/databases/romandrive/postgresql",
+        "storage_container_path": "/var/lib/postgresql",
+        "env_file": "/etc/roman-platform/romandrive/postgres.env",
+        "admin_password_file": "/etc/roman-platform/romandrive/postgres-admin-password",
+        "app_password_file": "/etc/roman-platform/romandrive/postgres-app-password",
+        "backup_password_file": "/etc/roman-platform/romandrive/postgres-backup-password",
+        "database_name": "romandrive",
+        "cluster_role": "romandrive_cluster_admin",
+        "application_role": "romandrive_app",
+        "uid": 70,
+        "gid": 70,
+        "secret_gid": 42043,
+        "backup_secret_gid": 42044,
+        "resources": {
+          "cpu_cores": 0.08,
+          "memory_mb": 64,
+          "pids_limit": 24
+        }
+      },
+      "secret_refs": [
+        "/etc/roman-platform/romandrive/runtime.env",
+        "/etc/roman-platform/romandrive/nextcloud-admin-user",
+        "/etc/roman-platform/romandrive/nextcloud-admin-password",
+        "/etc/roman-platform/romandrive/postgres.env",
+        "/etc/roman-platform/romandrive/postgres-admin-password",
+        "/etc/roman-platform/romandrive/postgres-app-password",
+        "/etc/roman-platform/romandrive/postgres-backup-password"
+      ],
+      "confirmation_phrases": {
+        "deploy-service": "DEPLOY ROMANDRIVE",
+        "rollback-service": "ROLLBACK ROMANDRIVE"
+      }
     }
   }
 }
