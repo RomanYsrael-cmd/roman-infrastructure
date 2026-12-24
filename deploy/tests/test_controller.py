@@ -4233,6 +4233,32 @@ class AuditLogRedactionTests(unittest.TestCase):
 
 
 class RouteSafetyTests(unittest.TestCase):
+    def test_roman_drive_maintenance_route_skips_reload_when_already_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            route = Path(tmp) / "active-romandrive.conf"
+            route.write_text("return 503;\n", encoding="utf-8")
+            app = {"route_file": str(route)}
+            response = SimpleNamespace(returncode=0, stdout="503", stderr="")
+            with mock.patch.object(deploy, "_set_stateful_web_route") as set_route:
+                with mock.patch.object(deploy, "run_command", return_value=response):
+                    previous = deploy._stateful_web_route_to_maintenance(app)
+            self.assertEqual(previous, "return 503;\n")
+            set_route.assert_not_called()
+
+    def test_roman_drive_maintenance_route_retries_stale_response_after_reload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            route = Path(tmp) / "active-romandrive.conf"
+            route.write_text("proxy_pass http://172.30.76.4:8080;\n", encoding="utf-8")
+            app = {"route_file": str(route)}
+            response_200 = SimpleNamespace(returncode=0, stdout="200", stderr="")
+            response_503 = SimpleNamespace(returncode=0, stdout="503", stderr="")
+            with mock.patch.object(deploy, "_set_stateful_web_route", return_value="proxy_pass http://172.30.76.4:8080;\n") as set_route:
+                with mock.patch.object(deploy, "run_command", side_effect=[response_200, response_200, response_503]):
+                    with mock.patch.object(deploy.time, "sleep"):
+                        previous = deploy._stateful_web_route_to_maintenance(app)
+            self.assertEqual(previous, "proxy_pass http://172.30.76.4:8080;\n")
+            set_route.assert_called_once_with(app, "return 503;\n")
+
     def test_failed_nginx_validation_restores_previous_route(self):
         with tempfile.TemporaryDirectory() as tmp:
             route = Path(tmp) / "active.conf"

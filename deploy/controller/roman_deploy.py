@@ -2399,15 +2399,30 @@ def _set_stateful_web_route(app: dict[str, Any], content: str) -> str:
 
 
 def _stateful_web_route_to_maintenance(app: dict[str, Any]) -> str:
-    previous = _set_stateful_web_route(app, "return 503;\n")
-    result = run_command(
-        ["curl", "--max-time", "5", "--silent", "--output", os.devnull, "--write-out", "%{http_code}", "http://127.0.0.1:18110/"],
-        timeout=10,
-        check=False,
-    )
-    if result.returncode != 0 or result.stdout.strip() != "503":
-        raise DeploymentError("The RomanDrive Nginx maintenance route did not return HTTP 503.")
-    return previous
+    maintenance = "return 503;\n"
+    try:
+        current = Path(app["route_file"]).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise DeploymentError("The managed RomanDrive Nginx route is unavailable.") from exc
+
+    # A previous interrupted rollout may already have placed the route in
+    # maintenance. Avoid an unnecessary Nginx reload in that state: during a
+    # graceful reload, an old worker can briefly answer the one-shot check.
+    previous = current if current == maintenance else _set_stateful_web_route(app, maintenance)
+    for _ in range(20):
+        result = run_command(
+            ["curl", "--max-time", "5", "--silent", "--output", os.devnull, "--write-out", "%{http_code}", "http://127.0.0.1:18110/"],
+            timeout=10,
+            check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip() == "503":
+            return previous
+        time.sleep(0.1)
+
+    if previous != maintenance:
+        with contextlib.suppress(DeploymentError, OSError):
+            _set_stateful_web_route(app, previous)
+    raise DeploymentError("The RomanDrive Nginx maintenance route did not return HTTP 503.")
 
 
 def _stateful_web_restore_route(app: dict[str, Any], content: str) -> None:
