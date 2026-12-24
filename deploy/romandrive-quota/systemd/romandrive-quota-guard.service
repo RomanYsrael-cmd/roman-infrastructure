@@ -1,5 +1,5 @@
 [Unit]
-Description=RomanDrive storage and upload safety guard
+Description=RomanDrive project quota guard
 After=local-fs.target
 
 [Service]
@@ -7,7 +7,6 @@ Type=oneshot
 User=root
 Group=root
 ExecStart=/usr/bin/python3 -m romandrive_quota.guard
-ExecStartPost=/usr/bin/python3 -I /opt/roman-platform/bin/romandrive-network-guard.py
 Environment=PYTHONPATH=/opt/roman-drive/quota-broker
 Environment=PYTHONDONTWRITEBYTECODE=1
 UMask=0077
@@ -24,8 +23,8 @@ ProtectClock=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 RestrictNamespaces=true
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_SYS_ADMIN
 SystemCallArchitectures=native
 SystemCallFilter=@system-service quotactl
 SystemCallErrorNumber=EPERM

@@ -6,7 +6,7 @@ The pinned broker source is under `deploy/romandrive-quota/`. Its package files 
 
 ## Provisioning gates
 
-The Ansible defaults leave both `install_romandrive_quota_broker` and `activate_romandrive_quota_broker` false. Installation and activation must be selected explicitly. Activation requires broker and network-guard installation, then verifies:
+The Ansible defaults leave both `install_romandrive_quota_broker` and `activate_romandrive_quota_broker` false. Installation and activation must be selected explicitly. Activation requires the broker package and fixed systemd units, then verifies:
 
 - `/srv/data` is mounted from UUID `dd635258-6475-4588-b5c5-5de99eeed185` as ext4 with `prjquota` or `pquota` active.
 - GID 42045 is unused or already assigned to `romandrive-storage`.
@@ -19,7 +19,7 @@ No task in this integration enables project quotas, edits `/etc/fstab`, unmounts
 
 The example policy is copied only when no policy file exists. It records the 100,000,000,000-byte protected floor while leaving external reservations and reservation coverage unverified. In this state, all capacity-increasing writes remain blocked. Existing data remains readable. Do not change the policy to verified until the shared-filesystem writers, Nextcloud temporary paths, upload reservations, copies, previews, trash, versions, and caches have passed the M5 audit and stress tests.
 
-The pinned Nextcloud 35 app wraps storage APIs for local data under its fixed data-directory ID, blocks local-file fast paths, and reserves known write sizes or the entire safe current budget for unknown streams. The broker atomically holds at most one active lease in a root-owned 0600 state file; active streams renew their lease before writes after five minutes of activity, and abandoned leases expire after two hours. Direct storage streams are capped to their admitted byte count. PHP and Nginx upload buffers are created before Nextcloud reaches this wrapper, so they remain protected by the ext4 project limit and must be separately demonstrated in staging before the policy can be marked verified. Exact-source app CI is required to prove that WebDAV, chunk assembly, copies, renewal, and lease cleanup traverse the wrapper; the app repository owns those staging tests.
+The pinned Nextcloud 35 app wraps storage APIs for local data under its fixed data-directory ID, blocks local-file fast paths, reserves known write sizes exactly, and starts unknown streams with an 8 MiB reservation that grows atomically as needed. Successfully written bytes are idempotently consumed from each reservation. The root-owned broker serializes admission under a cross-process `flock` and admits as many leases as fit the remaining logical quota, physical capacity, and protected HDD headroom. The ext4 project hard quota remains the final boundary. The legacy `reserve_all_write` operation remains for rollback compatibility with older app images and reserves the full remaining safe capacity, preserving their former behavior. PHP and Nginx upload buffers are created before Nextcloud reaches this wrapper, so they remain protected by the ext4 project limit and must be separately demonstrated in staging before the policy can be marked verified.
 
 ## Disposable ext4 integration test
 

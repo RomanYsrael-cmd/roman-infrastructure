@@ -707,65 +707,6 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         with mock.patch.object(deploy, "run_command", return_value=subprocess.CompletedProcess([], 1, "", "permission denied")):
             self.assertTrue(deploy._stateful_web_candidate_may_have_started(name))
 
-    def test_upload_guard_preflight_requires_root_owned_source_and_enabled_active_timer(self):
-        path = Path("C:/fixed/romandrive-network-guard.py")
-        safe_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o750, st_uid=0)
-        command_calls = []
-        def command(args, **kwargs):
-            command_calls.append(args)
-            return subprocess.CompletedProcess(args, 0, "", "")
-
-        with mock.patch.object(deploy, "ROMANDRIVE_UPLOAD_GUARD_SCRIPT", path), \
-             mock.patch.object(Path, "lstat", return_value=safe_file), \
-             mock.patch.object(Path, "resolve", return_value=path), \
-             mock.patch.object(deploy, "run_command", side_effect=command):
-            deploy._stateful_web_require_upload_guard()
-        self.assertEqual(
-            command_calls,
-            [
-                ["systemctl", "is-enabled", "--quiet", deploy.ROMANDRIVE_UPLOAD_GUARD_TIMER],
-                ["systemctl", "is-active", "--quiet", deploy.ROMANDRIVE_UPLOAD_GUARD_TIMER],
-            ],
-        )
-
-        unsafe_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o770, st_uid=0)
-        with mock.patch.object(deploy, "ROMANDRIVE_UPLOAD_GUARD_SCRIPT", path), \
-             mock.patch.object(Path, "lstat", return_value=unsafe_file), \
-             mock.patch.object(Path, "resolve", return_value=path):
-            with self.assertRaisesRegex(deploy.DeploymentError, "unsafe ownership"):
-                deploy._stateful_web_require_upload_guard()
-
-    def test_upload_guard_apply_starts_guard_and_verifies_the_live_qdisc(self):
-        path = Path("C:/fixed/romandrive-network-guard.py")
-        safe_file = SimpleNamespace(st_mode=stat.S_IFREG | 0o750, st_uid=0)
-        calls = []
-        timeouts = []
-        def command(args, **kwargs):
-            calls.append(args)
-            timeouts.append(kwargs.get("timeout"))
-            return subprocess.CompletedProcess(args, 0, "", "")
-
-        with mock.patch.object(deploy, "ROMANDRIVE_UPLOAD_GUARD_SCRIPT", path), \
-             mock.patch.object(Path, "lstat", return_value=safe_file), \
-             mock.patch.object(Path, "resolve", return_value=path), \
-             mock.patch.object(deploy, "run_command", side_effect=command):
-            deploy._stateful_web_apply_upload_guard()
-        self.assertEqual(calls[2], ["systemctl", "start", deploy.ROMANDRIVE_UPLOAD_GUARD_SERVICE])
-        self.assertEqual(timeouts[2], 120)
-        self.assertEqual(calls[3], ["/usr/bin/python3", "-I", str(path), "--check"])
-        calls.clear()
-
-        def missing_guard(args, **kwargs):
-            calls.append(args)
-            return subprocess.CompletedProcess(args, 1 if args[-1] == "--check" else 0, "", "")
-
-        with mock.patch.object(deploy, "ROMANDRIVE_UPLOAD_GUARD_SCRIPT", path), \
-             mock.patch.object(Path, "lstat", return_value=safe_file), \
-             mock.patch.object(Path, "resolve", return_value=path), \
-             mock.patch.object(deploy, "run_command", side_effect=missing_guard):
-            with self.assertRaisesRegex(deploy.DeploymentError, "no verified upload bandwidth limit"):
-                deploy._stateful_web_apply_upload_guard()
-
     def test_romandrive_first_release_starts_fpm_before_web_sidecar_and_routes_only_to_web(self):
         app = self.app("romandrive")
         image = app["image_namespace"] + "@sha256:" + DIGEST
@@ -794,14 +735,10 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
                     "require_stateful_web_storage", "_stateful_web_backup_preflight", "_verify_image",
                     "_service_network", "_ensure_stateful_web_database", "_stateful_web_attach_database_network",
                     "_wait_service_container", "verify_release_origin", "_stateful_web_set_maintenance",
-                    "_stateful_web_require_upload_guard",
                     "_wait_http", "_stateful_web_install_cron", "_stateful_web_readiness_headers",
                     "_append_audit", "_write_metrics",
                 ):
                     stack.enter_context(mock.patch.object(deploy, target))
-                stack.enter_context(mock.patch.object(
-                    deploy, "_stateful_web_apply_upload_guard", side_effect=lambda: timeline.append("guard"),
-                ))
                 stack.enter_context(mock.patch.object(
                     deploy, "registry_session", return_value=deploy.contextlib.nullcontext({}),
                 ))
@@ -823,8 +760,10 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
 
             web_name = deploy._stateful_web_web_container_name(app, SHA)
             self.assertEqual(starts, [deploy._service_container_name(app, SHA), web_name])
-            self.assertLess(timeline.index(f"start:{deploy._service_container_name(app, SHA)}"), timeline.index("guard"))
-            self.assertLess(timeline.index("guard"), timeline.index(f"start:{web_name}"))
+            self.assertLess(
+                timeline.index(f"start:{deploy._service_container_name(app, SHA)}"),
+                timeline.index(f"start:{web_name}"),
+            )
             self.assertEqual(web_args.call_args.args, (app, image, SHA))
             self.assertIn("proxy_pass http://172.30.76.4:8080;", set_route.call_args.args[1])
             self.assertEqual(result["commit_sha"], SHA)
@@ -895,10 +834,8 @@ class UniversalServiceDeploymentTests(unittest.TestCase):
         self.assertIn("listen 127.0.0.1:18110;", site)
         self.assertIn(f"include {deploy.ROMANDRIVE_ROUTE_FILE};", site)
         self.assertIn("client_max_body_size 12g;", site)
-        self.assertIn("limit_req zone=romandrive_request_rate burst=60 nodelay;", site)
-        self.assertIn("limit_conn romandrive_upload_connections 1;", site)
-        self.assertIn("limit_conn romandrive_total_connections 4;", site)
-        self.assertIn("limit_rate 4m;", site)
+        for directive in ("limit_req", "limit_conn", "limit_rate", "limit_rate_after", "burst="):
+            self.assertNotIn(directive, site)
         self.assertNotIn("listen 0.0.0.0", site)
 
     def test_romandrive_first_route_install_is_root_scoped_and_starts_at_503(self):

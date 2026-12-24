@@ -18,6 +18,10 @@ class ProtocolTests(unittest.TestCase):
             parse_request(b'{"op":"reserve_write","reserved_bytes":1024}\n'),
             {"op": "reserve_write", "reserved_bytes": 1024},
         )
+        self.assertEqual(
+            parse_request(b'{"op":"reserve_write","reserved_bytes":null}\n'),
+            {"op": "reserve_write", "reserved_bytes": None},
+        )
         self.assertEqual(parse_request(b'{"op":"reserve_all_write"}\n'), {"op": "reserve_all_write"})
         self.assertEqual(
             parse_request(b'{"op":"release_write","lease_id":"0123456789abcdef0123456789abcdef"}\n'),
@@ -26,6 +30,14 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(
             parse_request(b'{"op":"renew_write","lease_id":"0123456789abcdef0123456789abcdef"}\n'),
             {"op": "renew_write", "lease_id": "0123456789abcdef0123456789abcdef"},
+        )
+        self.assertEqual(
+            parse_request(b'{"op":"grow_write","lease_id":"0123456789abcdef0123456789abcdef","additional_bytes":4096}\n'),
+            {"op": "grow_write", "lease_id": "0123456789abcdef0123456789abcdef", "additional_bytes": 4096},
+        )
+        self.assertEqual(
+            parse_request(b'{"op":"consume_write","lease_id":"0123456789abcdef0123456789abcdef","consumed_bytes":4096}\n'),
+            {"op": "consume_write", "lease_id": "0123456789abcdef0123456789abcdef", "consumed_bytes": 4096},
         )
 
     def test_arbitrary_operations_and_extra_fields_are_rejected(self):
@@ -36,6 +48,10 @@ class ProtocolTests(unittest.TestCase):
             b'{"op":"set_quota","configured_bytes":1000000000001}\n',
             b'{"op":"reserve_write","reserved_bytes":true}\n',
             b'{"op":"reserve_write","reserved_bytes":0}\n',
+            b'{"op":"grow_write","lease_id":"0123456789abcdef0123456789abcdef","additional_bytes":true}\n',
+            b'{"op":"grow_write","lease_id":"0123456789abcdef0123456789abcdef","additional_bytes":0}\n',
+            b'{"op":"consume_write","lease_id":"0123456789abcdef0123456789abcdef","consumed_bytes":false}\n',
+            b'{"op":"consume_write","lease_id":"0123456789abcdef0123456789abcdef","consumed_bytes":0}\n',
             b'{"op":"reserve_all_write","path":"/srv/data"}\n',
             b'{"op":"release_write","lease_id":"../etc/passwd"}\n',
             b'{"op":"renew_write","lease_id":"../etc/passwd"}\n',
