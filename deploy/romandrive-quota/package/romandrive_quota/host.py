@@ -57,8 +57,8 @@ STATE_LOCK_MODE = 0o600
 APP_UID = 33  # RomanDrive pins Nextcloud FPM www-data to this non-root identity
 SOCKET_GROUP_GID = 42042
 MAX_REQUEST_BYTES = 512
-MAX_ACTIVE_WRITE_RESERVATIONS = 1
-MAX_WRITE_RESERVATION_STATE_RECORDS = 128
+MAX_WRITE_RESERVATION_STATE_RECORDS = 4096
+INITIAL_UNKNOWN_WRITE_RESERVATION_BYTES = 8 * 1024 * 1024
 WRITE_RESERVATION_TTL_SECONDS = 2 * 60 * 60
 EXT4_SUPER_MAGIC = 0xEF53
 FS_IOC_FSGETXATTR = 0x801C581F
@@ -374,33 +374,43 @@ def _read_write_reservations() -> list[dict[str, Any]]:
         raise BrokerError("write reservation state schema is invalid")
     now = int(time.time())
     active: list[dict[str, Any]] = []
+    migrated = False
     for item in raw:
         if (
             not isinstance(item, dict)
-            or set(item) != {"lease_id", "reserved_bytes", "expires_at_unix"}
+            or set(item) not in (
+                {"lease_id", "reserved_bytes", "expires_at_unix"},
+                {"lease_id", "reserved_bytes", "expires_at_unix", "consumed_bytes"},
+            )
             or not isinstance(item["lease_id"], str)
             or len(item["lease_id"]) != 32
             or any(char not in "0123456789abcdef" for char in item["lease_id"])
             or isinstance(item["reserved_bytes"], bool)
             or not isinstance(item["reserved_bytes"], int)
-            or not 1 <= item["reserved_bytes"] <= MAX_CONFIGURED_BYTES
+            or not 0 <= item["reserved_bytes"] <= MAX_CONFIGURED_BYTES
             or isinstance(item["expires_at_unix"], bool)
             or not isinstance(item["expires_at_unix"], int)
             or item["expires_at_unix"] <= 0
+            or isinstance(item.get("consumed_bytes", 0), bool)
+            or not isinstance(item.get("consumed_bytes", 0), int)
+            or not 0 <= item.get("consumed_bytes", 0) <= MAX_CONFIGURED_BYTES
         ):
             raise BrokerError("write reservation state schema is invalid")
         if item["expires_at_unix"] > now:
+            if "consumed_bytes" not in item:
+                item = {**item, "consumed_bytes": 0}
+                migrated = True
             active.append(item)
-    if len(active) > MAX_ACTIVE_WRITE_RESERVATIONS:
+    if len(active) > MAX_WRITE_RESERVATION_STATE_RECORDS:
         raise BrokerError("write reservation state contains too many active leases")
-    if len(active) != len(raw):
+    if len(active) != len(raw) or migrated:
         _atomic_reservations_write(active)
     return active
 
 
 def _atomic_reservations_write(reservations: list[dict[str, Any]]) -> None:
     """Persist active write reservations without following a symlink."""
-    if len(reservations) > MAX_ACTIVE_WRITE_RESERVATIONS:
+    if len(reservations) > MAX_WRITE_RESERVATION_STATE_RECORDS:
         raise BrokerError("too many active write reservations")
     STATE_DIR.mkdir(mode=STATE_DIR_MODE, parents=True, exist_ok=True)
     directory_info = os.stat(STATE_DIR, follow_symlinks=False)
@@ -438,29 +448,109 @@ class QuotaService:
             return self._status()
 
     def reserve_write(self, requested_bytes: int | None) -> dict[str, Any]:
-        """Atomically admit one known-size or exclusive unknown-size write."""
+        """Atomically reserve known bytes or an initial chunk for a stream."""
+        return self._reserve_write(requested_bytes, reserve_all=False)
+
+    def reserve_all_write(self) -> dict[str, Any]:
+        """Preserve the old client's full-capacity reservation during rollback."""
+        return self._reserve_write(None, reserve_all=True)
+
+    def _reserve_write(self, requested_bytes: int | None, *, reserve_all: bool) -> dict[str, Any]:
         with self._lock, _exclusive_state_lock():
             current = self._status()
             if current["writes_blocked"] or current["kernel_limit_matches_effective"] is not True:
                 raise BrokerError("RomanDrive writes are suspended by storage safeguards")
             reservations = _read_write_reservations()
-            if len(reservations) >= MAX_ACTIVE_WRITE_RESERVATIONS:
-                raise BrokerError("another RomanDrive write is active")
-            available = current["effective_writable_bytes"]
+            if len(reservations) >= MAX_WRITE_RESERVATION_STATE_RECORDS:
+                raise BrokerError("the bounded RomanDrive reservation ledger is full")
+            available = current["unreserved_write_capacity_bytes"]
             if isinstance(available, bool) or not isinstance(available, int) or available <= 0:
                 raise BrokerError("no safe RomanDrive write capacity is available")
-            amount = available if requested_bytes is None else requested_bytes
+            if reserve_all:
+                amount = available
+            elif requested_bytes is None:
+                amount = min(available, INITIAL_UNKNOWN_WRITE_RESERVATION_BYTES)
+            else:
+                amount = requested_bytes
             if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0 or amount > available:
                 raise BrokerError("write exceeds the current safe admission budget")
             lease_id = secrets.token_hex(16)
             reservations.append({
                 "lease_id": lease_id,
                 "reserved_bytes": amount,
+                "consumed_bytes": 0,
                 "expires_at_unix": int(time.time()) + WRITE_RESERVATION_TTL_SECONDS,
             })
             _atomic_reservations_write(reservations)
             status = self._status()
-            return {"lease_id": lease_id, "reserved_bytes": amount, "status": status}
+            return {"lease_id": lease_id, "reserved_bytes": amount, "consumed_bytes": 0, "status": status}
+
+    def grow_write(self, lease_id: str, additional_bytes: int) -> dict[str, Any]:
+        """Atomically add capacity to a live stream reservation."""
+        if (
+            not isinstance(lease_id, str)
+            or len(lease_id) != 32
+            or any(char not in "0123456789abcdef" for char in lease_id)
+            or isinstance(additional_bytes, bool)
+            or not isinstance(additional_bytes, int)
+            or not 1 <= additional_bytes <= MAX_CONFIGURED_BYTES
+        ):
+            raise BrokerError("write reservation growth request is invalid")
+        with self._lock, _exclusive_state_lock():
+            current = self._status()
+            if current["writes_blocked"] or current["kernel_limit_matches_effective"] is not True:
+                raise BrokerError("RomanDrive writes are suspended by storage safeguards")
+            reservations = _read_write_reservations()
+            lease = next((item for item in reservations if item["lease_id"] == lease_id), None)
+            if lease is None:
+                raise BrokerError("write reservation is no longer active")
+            available = current["unreserved_write_capacity_bytes"]
+            if isinstance(available, bool) or not isinstance(available, int) or additional_bytes > available:
+                raise BrokerError("write growth exceeds the current safe admission budget")
+            total = int(lease["reserved_bytes"]) + additional_bytes
+            if total > MAX_CONFIGURED_BYTES:
+                raise BrokerError("write reservation exceeds the fixed broker ceiling")
+            lease["reserved_bytes"] = total
+            lease["expires_at_unix"] = int(time.time()) + WRITE_RESERVATION_TTL_SECONDS
+            _atomic_reservations_write(reservations)
+            return {
+                "lease_id": lease_id,
+                "reserved_bytes": total,
+                "consumed_bytes": int(lease["consumed_bytes"]),
+                "lease_renewed": True,
+            }
+
+    def consume_write(self, lease_id: str, consumed_bytes: int) -> dict[str, Any]:
+        """Idempotently release already-written bytes from a live reservation."""
+        if (
+            not isinstance(lease_id, str)
+            or len(lease_id) != 32
+            or any(char not in "0123456789abcdef" for char in lease_id)
+            or isinstance(consumed_bytes, bool)
+            or not isinstance(consumed_bytes, int)
+            or not 1 <= consumed_bytes <= MAX_CONFIGURED_BYTES
+        ):
+            raise BrokerError("consumed write byte count is invalid")
+        with self._lock, _exclusive_state_lock():
+            _verify_mount_and_project()
+            reservations = _read_write_reservations()
+            lease = next((item for item in reservations if item["lease_id"] == lease_id), None)
+            if lease is None:
+                raise BrokerError("write reservation is no longer active")
+            prior_consumed = int(lease["consumed_bytes"])
+            if consumed_bytes > prior_consumed:
+                delta = consumed_bytes - prior_consumed
+                if delta > int(lease["reserved_bytes"]):
+                    raise BrokerError("written bytes exceed the active reservation")
+                lease["reserved_bytes"] = int(lease["reserved_bytes"]) - delta
+                lease["consumed_bytes"] = consumed_bytes
+                lease["expires_at_unix"] = int(time.time()) + WRITE_RESERVATION_TTL_SECONDS
+                _atomic_reservations_write(reservations)
+            return {
+                "lease_id": lease_id,
+                "reserved_bytes": int(lease["reserved_bytes"]),
+                "consumed_bytes": int(lease["consumed_bytes"]),
+            }
 
     def release_write(self, lease_id: str) -> dict[str, Any]:
         """Release only a broker-issued opaque lease; duplicate release is safe."""
@@ -534,6 +624,14 @@ class QuotaService:
             return safe_volume_available, result_value, physical_hard_limit_bytes(used, physical_ceiling), physical_ceiling
 
         safe_volume_available, result, expected_limit, safe_physical_total = snapshot()
+        if result.inputs_verified and result.remaining_write_budget_bytes is not None:
+            unreserved_write_capacity = max(0, min(
+                configured - used - active_reserved_bytes,
+                int(result.remaining_write_budget_bytes),
+                PROJECT_VOLUME_CAPACITY_BYTES - used - active_reserved_bytes,
+            ))
+        else:
+            unreserved_write_capacity = None
         image_info = IMAGE_PATH.lstat()
         limit_matches = hard_limit == expected_limit
         writes_blocked = result.writes_blocked or not limit_matches
@@ -568,6 +666,7 @@ class QuotaService:
             "maximum_safe_kernel_quota_bytes": safe_physical_total,
             "effective_quota_bytes": result.effective_quota_bytes,
             "effective_writable_bytes": result.effective_writable_bytes,
+            "unreserved_write_capacity_bytes": unreserved_write_capacity,
             "writes_blocked": writes_blocked,
             "history": history,
         }

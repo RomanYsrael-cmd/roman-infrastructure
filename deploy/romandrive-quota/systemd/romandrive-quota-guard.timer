@@ -1,5 +1,5 @@
 [Unit]
-Description=Reconcile RomanDrive project quota and upload guard
+Description=Reconcile RomanDrive project quota
 
 [Timer]
 OnBootSec=15s

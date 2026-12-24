@@ -20,44 +20,138 @@ from romandrive_quota import server
 
 
 class QuotaServiceTests(unittest.TestCase):
-    def test_write_admission_is_atomic_and_rejects_a_second_active_writer(self):
+    def test_capacity_admission_allows_multiple_writers_and_rejects_overcommit(self):
         service = host.QuotaService()
-        current = {
-            "writes_blocked": False,
-            "kernel_limit_matches_effective": True,
-            "effective_writable_bytes": 5_000_000_000,
-        }
+        capacity = 5_000_000_000
         stored = []
+
+        def status():
+            reserved = sum(item["reserved_bytes"] for item in stored)
+            return {
+                "writes_blocked": False,
+                "kernel_limit_matches_effective": True,
+                "unreserved_write_capacity_bytes": capacity - reserved,
+            }
+
+        def write_reservations(reservations):
+            stored[:] = [dict(item) for item in reservations]
+
         with mock.patch.object(host, "_exclusive_state_lock", return_value=nullcontext()), \
-             mock.patch.object(service, "_status", side_effect=[current, {**current, "active_upload_reservations_bytes": 2_000_000_000}]), \
-             mock.patch.object(host, "_read_write_reservations", side_effect=[[], [{"lease_id": "a" * 32, "reserved_bytes": 2_000_000_000, "expires_at_unix": 9999999999}]]), \
-             mock.patch.object(host, "_atomic_reservations_write", side_effect=lambda reservations: stored.extend(reservations)):
-            lease = service.reserve_write(2_000_000_000)
-        self.assertEqual(lease["reserved_bytes"], 2_000_000_000)
-        self.assertRegex(lease["lease_id"], r"^[0-9a-f]{32}$")
-        self.assertEqual(len(stored), 1)
+             mock.patch.object(service, "_status", side_effect=status), \
+             mock.patch.object(host, "_read_write_reservations", side_effect=lambda: [dict(item) for item in stored]), \
+             mock.patch.object(host, "_atomic_reservations_write", side_effect=write_reservations):
+            first = service.reserve_write(2_000_000_000)
+            second = service.reserve_write(2_000_000_000)
+            with self.assertRaises(host.BrokerError):
+                service.reserve_write(1_000_000_001)
+
+        self.assertRegex(first["lease_id"], r"^[0-9a-f]{32}$")
+        self.assertRegex(second["lease_id"], r"^[0-9a-f]{32}$")
+        self.assertNotEqual(first["lease_id"], second["lease_id"])
+        self.assertEqual(len(stored), 2)
+        self.assertEqual(sum(item["reserved_bytes"] for item in stored), 4_000_000_000)
+
+    def test_unknown_streams_reserve_initial_capacity_and_grow_atomically(self):
+        service = host.QuotaService()
+        capacity = 7_000_000_000
+        stored = []
+
+        def status():
+            reserved = sum(item["reserved_bytes"] for item in stored)
+            return {
+                "writes_blocked": False,
+                "kernel_limit_matches_effective": True,
+                "unreserved_write_capacity_bytes": capacity - reserved,
+            }
+
+        def write_reservations(reservations):
+            stored[:] = [dict(item) for item in reservations]
+
         with mock.patch.object(host, "_exclusive_state_lock", return_value=nullcontext()), \
-             mock.patch.object(service, "_status", return_value=current), \
-             mock.patch.object(host, "_read_write_reservations", return_value=[stored[0]]), \
-             mock.patch.object(host, "_atomic_reservations_write") as write_reservations:
+             mock.patch.object(service, "_status", side_effect=status), \
+             mock.patch.object(host, "_read_write_reservations", side_effect=lambda: [dict(item) for item in stored]), \
+             mock.patch.object(host, "_atomic_reservations_write", side_effect=write_reservations):
+            unknown = service.reserve_write(None)
+            known = service.reserve_write(2_000_000_000)
+            grown = service.grow_write(unknown["lease_id"], 16_000_000)
+
+        self.assertEqual(unknown["reserved_bytes"], host.INITIAL_UNKNOWN_WRITE_RESERVATION_BYTES)
+        self.assertEqual(known["reserved_bytes"], 2_000_000_000)
+        self.assertEqual(grown["reserved_bytes"], host.INITIAL_UNKNOWN_WRITE_RESERVATION_BYTES + 16_000_000)
+        self.assertEqual(len(stored), 2)
+
+    def test_legacy_client_keeps_full_capacity_reservation_for_safe_rollback(self):
+        service = host.QuotaService()
+        capacity = 5_000_000_000
+        stored = []
+
+        def status():
+            reserved = sum(item["reserved_bytes"] for item in stored)
+            return {
+                "writes_blocked": False,
+                "kernel_limit_matches_effective": True,
+                "unreserved_write_capacity_bytes": capacity - reserved,
+            }
+
+        def write_reservations(reservations):
+            stored[:] = [dict(item) for item in reservations]
+
+        with mock.patch.object(host, "_exclusive_state_lock", return_value=nullcontext()), \
+             mock.patch.object(service, "_status", side_effect=status), \
+             mock.patch.object(host, "_read_write_reservations", side_effect=lambda: [dict(item) for item in stored]), \
+             mock.patch.object(host, "_atomic_reservations_write", side_effect=write_reservations):
+            first = service.reserve_write(2_000_000_000)
+            legacy = service.reserve_all_write()
             with self.assertRaises(host.BrokerError):
                 service.reserve_write(1)
-        write_reservations.assert_not_called()
 
-    def test_write_admission_reserves_all_safe_capacity_for_unknown_streams(self):
-        service = host.QuotaService()
-        current = {
-            "writes_blocked": False,
-            "kernel_limit_matches_effective": True,
-            "effective_writable_bytes": 7_000_000_000,
-        }
-        with mock.patch.object(host, "_exclusive_state_lock", return_value=nullcontext()), \
-             mock.patch.object(service, "_status", side_effect=[current, current]), \
-             mock.patch.object(host, "_read_write_reservations", return_value=[]), \
-             mock.patch.object(host, "_atomic_reservations_write") as write_reservations:
-            result = service.reserve_write(None)
-        self.assertEqual(result["reserved_bytes"], 7_000_000_000)
-        self.assertEqual(write_reservations.call_args.args[0][0]["reserved_bytes"], 7_000_000_000)
+        self.assertEqual(first["reserved_bytes"], 2_000_000_000)
+        self.assertEqual(legacy["reserved_bytes"], 3_000_000_000)
+        self.assertEqual(sum(item["reserved_bytes"] for item in stored), capacity)
+
+    def test_simultaneous_capacity_claims_cannot_overcommit(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_directory = Path(temporary_directory)
+            state_directory.chmod(0o750)
+            lock_path = state_directory / "operation.lock"
+            reservations_path = state_directory / "write-reservations.json"
+            services = [host.QuotaService(), host.QuotaService()]
+            barrier = threading.Barrier(2)
+            results = []
+            result_lock = threading.Lock()
+
+            def status():
+                active = host._read_write_reservations()
+                reserved = sum(item["reserved_bytes"] for item in active)
+                return {
+                    "writes_blocked": False,
+                    "kernel_limit_matches_effective": True,
+                    "unreserved_write_capacity_bytes": max(0, 5 - reserved),
+                }
+
+            def attempt(service):
+                barrier.wait(timeout=2)
+                try:
+                    result = service.reserve_write(3)
+                except host.BrokerError:
+                    result = None
+                with result_lock:
+                    results.append(result)
+
+            with mock.patch.object(host, "STATE_DIR", state_directory), \
+                 mock.patch.object(host, "STATE_LOCK_PATH", lock_path), \
+                 mock.patch.object(host, "RESERVATIONS_PATH", reservations_path), \
+                 mock.patch.object(host, "STATE_OWNER_UID", os.geteuid()), \
+                 mock.patch.object(services[0], "_status", side_effect=status), \
+                 mock.patch.object(services[1], "_status", side_effect=status):
+                threads = [threading.Thread(target=attempt, args=(service,)) for service in services]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=3)
+                self.assertTrue(all(not thread.is_alive() for thread in threads))
+                self.assertEqual(len(host._read_write_reservations()), 1)
+                self.assertEqual(sum(result is not None for result in results), 1)
 
     def test_expired_write_admissions_are_reaped_without_touching_live_leases(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -71,18 +165,19 @@ class QuotaServiceTests(unittest.TestCase):
                  mock.patch.object(host, "STATE_OWNER_UID", os.geteuid()):
                 lease_file.write_text(json.dumps([expired, live]), encoding="ascii")
                 lease_file.chmod(0o600)
-                self.assertEqual(host._read_write_reservations(), [live])
-                self.assertEqual(json.loads(lease_file.read_text(encoding="ascii")), [live])
+                upgraded_live = {**live, "consumed_bytes": 0}
+                self.assertEqual(host._read_write_reservations(), [upgraded_live])
+                self.assertEqual(json.loads(lease_file.read_text(encoding="ascii")), [upgraded_live])
 
-    def test_multiple_live_write_admissions_remain_fail_closed(self):
+    def test_reservation_ledger_rejects_more_than_its_safe_metadata_bound(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             state_directory = Path(temporary_directory)
             state_directory.chmod(0o750)
             lease_file = state_directory / "write-reservations.json"
             now = int(host.time.time()) + 60
             active = [
-                {"lease_id": "a" * 32, "reserved_bytes": 100, "expires_at_unix": now},
-                {"lease_id": "b" * 32, "reserved_bytes": 200, "expires_at_unix": now},
+                {"lease_id": f"{index:032x}", "reserved_bytes": 1, "expires_at_unix": now}
+                for index in range(host.MAX_WRITE_RESERVATION_STATE_RECORDS + 1)
             ]
             lease_file.write_text(json.dumps(active), encoding="ascii")
             lease_file.chmod(0o600)
@@ -123,6 +218,33 @@ class QuotaServiceTests(unittest.TestCase):
                 with self.assertRaises(host.BrokerError):
                     service.renew_write(lease_id)
                 self.assertEqual(json.loads(lease_file.read_text(encoding="ascii")), [])
+
+    def test_consumption_is_idempotent_and_releases_only_committed_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_directory = Path(temporary_directory)
+            state_directory.chmod(0o750)
+            lease_file = state_directory / "write-reservations.json"
+            lease_id = "a" * 32
+            service = host.QuotaService()
+            with mock.patch.object(host, "STATE_DIR", state_directory), \
+                 mock.patch.object(host, "RESERVATIONS_PATH", lease_file), \
+                 mock.patch.object(host, "STATE_OWNER_UID", os.geteuid()), \
+                 mock.patch.object(host, "_verify_mount_and_project"), \
+                 mock.patch.object(host.time, "time", return_value=10_000):
+                host._atomic_reservations_write([{
+                    "lease_id": lease_id,
+                    "reserved_bytes": 4096,
+                    "consumed_bytes": 0,
+                    "expires_at_unix": 10_001,
+                }])
+                first = service.consume_write(lease_id, 1024)
+                repeated = service.consume_write(lease_id, 1024)
+                next_batch = service.consume_write(lease_id, 2048)
+
+            self.assertEqual(first["reserved_bytes"], 3072)
+            self.assertEqual(repeated, first)
+            self.assertEqual(next_batch["reserved_bytes"], 2048)
+            self.assertEqual(next_batch["consumed_bytes"], 2048)
 
     def _verify_mount_fixture(self, *, options, project_id, inherit, uuid_matches):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -247,6 +369,7 @@ class QuotaServiceTests(unittest.TestCase):
              mock.patch.object(host, "_verify_mount_and_project"), \
              mock.patch.object(host, "_read_config", return_value=config), \
              mock.patch.object(host, "_read_state", return_value=(host.INITIAL_QUOTA_BYTES, [])), \
+             mock.patch.object(host, "_read_write_reservations", return_value=[]), \
              mock.patch.object(host.os, "statvfs", return_value=fs), \
              mock.patch.object(host, "IMAGE_PATH", image_path), \
              mock.patch.object(host, "_project_quota", return_value=(2_000, 300_000_000_000)), \
@@ -285,6 +408,12 @@ class QuotaServiceTests(unittest.TestCase):
              mock.patch.object(host, "_verify_mount_and_project"), \
              mock.patch.object(host, "_read_config", return_value=config), \
              mock.patch.object(host, "_read_state", return_value=(host.INITIAL_QUOTA_BYTES, [])), \
+             mock.patch.object(host, "_read_write_reservations", return_value=[{
+                 "lease_id": "a" * 32,
+                 "reserved_bytes": 20,
+                 "consumed_bytes": 0,
+                 "expires_at_unix": int(host.time.time()) + 60,
+             }]), \
              mock.patch.object(host.os, "statvfs", side_effect=statvfs) as statvfs_call, \
              mock.patch.object(host, "IMAGE_PATH", image_path), \
              mock.patch.object(host, "_project_quota", return_value=(28_672, host.INITIAL_QUOTA_BYTES)):
@@ -293,8 +422,9 @@ class QuotaServiceTests(unittest.TestCase):
         statvfs_call.assert_called_once_with(host.OUTER_MOUNT_PATH)
         self.assertEqual(status["filesystem_capacity_bytes"], host.PROJECT_VOLUME_CAPACITY_BYTES)
         self.assertEqual(status["filesystem_available_bytes"], host.PROJECT_VOLUME_CAPACITY_BYTES - 28_672)
-        self.assertEqual(status["maximum_safe_total_quota_bytes"], 335_000_000_000 + 28_672)
+        self.assertEqual(status["maximum_safe_total_quota_bytes"], 335_000_000_000 + 28_672 - 20)
         self.assertEqual(status["effective_quota_bytes"], host.INITIAL_QUOTA_BYTES)
+        self.assertEqual(status["unreserved_write_capacity_bytes"], host.INITIAL_QUOTA_BYTES - 28_672 - 20)
         self.assertTrue(status["kernel_limit_matches_effective"])
         self.assertFalse(status["writes_blocked"])
 
@@ -332,6 +462,7 @@ class QuotaServiceTests(unittest.TestCase):
              mock.patch.object(host, "_verify_mount_and_project"), \
              mock.patch.object(host, "_read_config", return_value=config), \
              mock.patch.object(host, "_read_state", return_value=(host.INITIAL_QUOTA_BYTES, [])), \
+             mock.patch.object(host, "_read_write_reservations", return_value=[]), \
              mock.patch.object(host.os, "statvfs", return_value=fs), \
              mock.patch.object(host, "IMAGE_PATH", image_path), \
              mock.patch.object(host, "_project_quota", return_value=(1_000, 1_024)), \
@@ -370,6 +501,13 @@ class BrokerServerTests(unittest.TestCase):
         service = mock.Mock()
         service.status.return_value = {"project_quota_active": True}
         service.reserve_write.return_value = {"lease_id": "0123456789abcdef0123456789abcdef", "reserved_bytes": 1024}
+        service.reserve_all_write.return_value = {
+            "lease_id": "0123456789abcdef0123456789abcdef",
+            "reserved_bytes": 4096,
+            "status": {"project_quota_active": True},
+        }
+        service.grow_write.return_value = {"lease_id": "0123456789abcdef0123456789abcdef", "reserved_bytes": 2048}
+        service.consume_write.return_value = {"lease_id": "0123456789abcdef0123456789abcdef", "reserved_bytes": 1024, "consumed_bytes": 1024}
         service.release_write.return_value = {"released": True}
         service.renew_write.return_value = {"lease_renewed": True}
         try:
@@ -425,24 +563,37 @@ class BrokerServerTests(unittest.TestCase):
         payload, service = self.exchange(host.APP_UID, b'{"op":"reserve_write","reserved_bytes":1024}\n')
         self.assertTrue(payload["ok"])
         service.reserve_write.assert_called_once_with(1024)
+        payload, service = self.exchange(host.APP_UID, b'{"op":"reserve_all_write"}\n')
+        self.assertTrue(payload["ok"])
+        service.reserve_all_write.assert_called_once_with()
         payload, service = self.exchange(host.APP_UID, b'{"op":"release_write","lease_id":"0123456789abcdef0123456789abcdef"}\n')
         self.assertTrue(payload["ok"])
         service.release_write.assert_called_once_with("0123456789abcdef0123456789abcdef")
         payload, service = self.exchange(host.APP_UID, b'{"op":"renew_write","lease_id":"0123456789abcdef0123456789abcdef"}\n')
         self.assertTrue(payload["ok"])
         service.renew_write.assert_called_once_with("0123456789abcdef0123456789abcdef")
+        payload, service = self.exchange(host.APP_UID, b'{"op":"grow_write","lease_id":"0123456789abcdef0123456789abcdef","additional_bytes":1024}\n')
+        self.assertTrue(payload["ok"])
+        service.grow_write.assert_called_once_with("0123456789abcdef0123456789abcdef", 1024)
+        payload, service = self.exchange(host.APP_UID, b'{"op":"consume_write","lease_id":"0123456789abcdef0123456789abcdef","consumed_bytes":1024}\n')
+        self.assertTrue(payload["ok"])
+        service.consume_write.assert_called_once_with("0123456789abcdef0123456789abcdef", 1024)
 
     def test_root_controller_cannot_change_write_admission_leases(self):
         for request in (
             b'{"op":"reserve_write","reserved_bytes":1024}\n',
             b'{"op":"release_write","lease_id":"0123456789abcdef0123456789abcdef"}\n',
             b'{"op":"renew_write","lease_id":"0123456789abcdef0123456789abcdef"}\n',
+            b'{"op":"grow_write","lease_id":"0123456789abcdef0123456789abcdef","additional_bytes":1024}\n',
+            b'{"op":"consume_write","lease_id":"0123456789abcdef0123456789abcdef","consumed_bytes":1024}\n',
         ):
             payload, service = self.exchange(0, request)
             self.assertFalse(payload["ok"])
             service.reserve_write.assert_not_called()
             service.release_write.assert_not_called()
             service.renew_write.assert_not_called()
+            service.grow_write.assert_not_called()
+            service.consume_write.assert_not_called()
 
     def test_root_controller_can_request_read_only_status(self):
         payload, service = self.exchange(0, b'{"op":"status"}\n')

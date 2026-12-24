@@ -38,7 +38,12 @@ def handle_connection(connection: socket.socket, service: QuotaService) -> None:
         elif request["op"] == "reserve_write":
             result = service.reserve_write(request["reserved_bytes"])
         elif request["op"] == "reserve_all_write":
-            result = service.reserve_write(None)
+            # Compatibility with rollback to clients that expect a full lease.
+            result = service.reserve_all_write()
+        elif request["op"] == "grow_write":
+            result = service.grow_write(request["lease_id"], request["additional_bytes"])
+        elif request["op"] == "consume_write":
+            result = service.consume_write(request["lease_id"], request["consumed_bytes"])
         elif request["op"] == "renew_write":
             result = service.renew_write(request["lease_id"])
         else:

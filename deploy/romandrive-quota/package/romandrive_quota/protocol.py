@@ -39,7 +39,9 @@ def parse_request(raw: bytes) -> dict[str, object]:
         return request
     if request["op"] == "reserve_write" and set(request) == {"op", "reserved_bytes"}:
         value = request["reserved_bytes"]
-        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_CONFIGURED_BYTES:
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_CONFIGURED_BYTES
+        ):
             raise ProtocolError("write reservation byte count is invalid")
         return request
     if request["op"] == "reserve_all_write" and set(request) == {"op"}:
@@ -53,5 +55,21 @@ def parse_request(raw: bytes) -> dict[str, object]:
         lease_id = request["lease_id"]
         if not isinstance(lease_id, str) or len(lease_id) != 32 or any(char not in "0123456789abcdef" for char in lease_id):
             raise ProtocolError("write reservation lease is invalid")
+        return request
+    if request["op"] == "grow_write" and set(request) == {"op", "lease_id", "additional_bytes"}:
+        lease_id = request["lease_id"]
+        additional = request["additional_bytes"]
+        if not isinstance(lease_id, str) or len(lease_id) != 32 or any(char not in "0123456789abcdef" for char in lease_id):
+            raise ProtocolError("write reservation lease is invalid")
+        if isinstance(additional, bool) or not isinstance(additional, int) or not 1 <= additional <= MAX_CONFIGURED_BYTES:
+            raise ProtocolError("write reservation growth byte count is invalid")
+        return request
+    if request["op"] == "consume_write" and set(request) == {"op", "lease_id", "consumed_bytes"}:
+        lease_id = request["lease_id"]
+        consumed = request["consumed_bytes"]
+        if not isinstance(lease_id, str) or len(lease_id) != 32 or any(char not in "0123456789abcdef" for char in lease_id):
+            raise ProtocolError("write reservation lease is invalid")
+        if isinstance(consumed, bool) or not isinstance(consumed, int) or not 1 <= consumed <= MAX_CONFIGURED_BYTES:
+            raise ProtocolError("consumed write byte count is invalid")
         return request
     raise ProtocolError("operation or fields are not allowed")

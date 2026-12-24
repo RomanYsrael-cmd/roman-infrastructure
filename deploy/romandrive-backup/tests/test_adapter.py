@@ -64,7 +64,7 @@ class BackupAdapterTests(unittest.TestCase):
 
     def write_config(self, repository: str, *, off_host: bool):
         self.config.write_text(
-            json.dumps({"version": 1, "repository": repository, "off_host": off_host, "retention_days": 30, "transfer_limit_kib": 3900}) + "\n",
+            json.dumps({"version": 1, "repository": repository, "off_host": off_host, "retention_days": 30}) + "\n",
             encoding="utf-8",
         )
 
@@ -123,7 +123,7 @@ class BackupAdapterTests(unittest.TestCase):
         with self.assertRaises(BackupError):
             self.adapter._run([str(self.restic_binary), "--no-cache", "init"])
 
-    def test_restic_transfer_rates_are_capped_by_the_validated_configuration(self):
+    def test_restic_backup_has_no_transfer_throttle_configuration(self):
         calls = []
 
         def fake_runner(arguments, **kwargs):
@@ -140,9 +140,16 @@ class BackupAdapterTests(unittest.TestCase):
         _, _, env = adapter._load_configuration()
         self.assertEqual(env["RESTIC_READ_CONCURRENCY"], "1")
         adapter._restic(["check"], env)
+        self.assertNotIn("transfer_limit_kib", env)
+        self.assertNotIn("--limit-upload", calls[0])
+        self.assertNotIn("--limit-download", calls[0])
+        legacy = {"version": 1, "repository": str(self.repo), "off_host": True, "retention_days": 30, "transfer_limit_kib": 3900}
+        self.config.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(BackupError, "unsupported shape"):
+            adapter._load_configuration()
         self.assertEqual(
             calls[0][1:8],
-            ["--no-cache", "--limit-upload", "3900", "--limit-download", "3900", "check"],
+            ["--no-cache", "check"],
         )
 
     @unittest.skipUnless(os.environ.get("ROMANDRIVE_TEST_RESTIC"), "pinned Restic integration binary is supplied in CI")

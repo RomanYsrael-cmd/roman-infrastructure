@@ -2,6 +2,5 @@
   "version": 1,
   "repository": "s3:https://storage-provider.example.invalid/roman-drive/REPOSITORY",
   "off_host": true,
-  "retention_days": 30,
-  "transfer_limit_kib": 3900
+  "retention_days": 30
 }
