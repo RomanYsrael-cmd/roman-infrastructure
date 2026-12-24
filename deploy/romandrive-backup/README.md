@@ -27,11 +27,11 @@ and configuration. Recovery procedures must restore database and file data as a
 matched set. Monthly restore validation remains an operational task after a
 destination is selected.
 
-Restic upload and download traffic is capped by the root-owned configuration,
-with a maximum of 3,900 KiB/s in each direction. The initial full-backup duration and the impact on RomanDrive
-availability remain unmeasured. Timer activation stays blocked until staging
-measures the transfer window and the owner accepts it. A systemd timeout or
-service signal triggers recovery of container, maintenance, and cron state.
+Restic upload and download traffic is not rate-limited. The initial full-backup
+duration and the impact on RomanDrive availability remain unmeasured. Timer
+activation stays blocked until staging measures the transfer window and the
+owner accepts it. A systemd timeout or service signal triggers recovery of
+container, maintenance, and cron state.
 The service is also limited to 20% CPU, 256 MiB memory and eight tasks, and it
 uses low CPU and I/O scheduling weights with single-file Restic read concurrency.
 

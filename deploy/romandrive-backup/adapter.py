@@ -155,7 +155,7 @@ class BackupAdapter:
         config = _safe_json_bytes(self.paths.config.read_bytes(), "RomanDrive backup configuration")
         credentials = _safe_json_bytes(self.paths.credentials.read_bytes(), "RomanDrive backup credential file")
         required_keys = {"version", "repository", "off_host", "retention_days"}
-        if not isinstance(config, dict) or set(config) not in (required_keys, required_keys | {"transfer_limit_kib"}):
+        if not isinstance(config, dict) or set(config) != required_keys:
             raise BackupError("The RomanDrive backup configuration has an unsupported shape.")
         if (
             config.get("version") != 1
@@ -163,13 +163,6 @@ class BackupAdapter:
             or config.get("retention_days") != 30
         ):
             raise BackupError("The RomanDrive backup destination or retention policy is not approved.")
-        legacy_transfer_limit = config.get("transfer_limit_kib")
-        if "transfer_limit_kib" in config and (
-            isinstance(legacy_transfer_limit, bool)
-            or not isinstance(legacy_transfer_limit, int)
-            or not 512 <= legacy_transfer_limit <= 3900
-        ):
-            raise BackupError("The legacy RomanDrive backup transfer setting is invalid.")
         repository = config.get("repository")
         if not isinstance(repository, str) or not (
             _repository_is_remote(repository)

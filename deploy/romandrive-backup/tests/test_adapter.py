@@ -145,11 +145,8 @@ class BackupAdapterTests(unittest.TestCase):
         self.assertNotIn("--limit-download", calls[0])
         legacy = {"version": 1, "repository": str(self.repo), "off_host": True, "retention_days": 30, "transfer_limit_kib": 3900}
         self.config.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
-        _, _, legacy_env = adapter._load_configuration()
-        adapter._restic(["check"], legacy_env)
-        self.assertNotIn("transfer_limit_kib", legacy_env)
-        self.assertNotIn("--limit-upload", calls[1])
-        self.assertNotIn("--limit-download", calls[1])
+        with self.assertRaisesRegex(BackupError, "unsupported shape"):
+            adapter._load_configuration()
         self.assertEqual(
             calls[0][1:8],
             ["--no-cache", "check"],
