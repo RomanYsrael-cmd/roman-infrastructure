@@ -165,8 +165,11 @@ class RomanDriveQuotaProvisioningTests(unittest.TestCase):
             self.assertNotIn("/var/run/docker", unit)
         self.assertIn("CapabilityBoundingSet=CAP_SYS_ADMIN", service)
         self.assertIn("RestrictAddressFamilies=AF_UNIX", service)
-        self.assertIn("CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_ADMIN", guard)
-        self.assertIn("RestrictAddressFamilies=AF_UNIX AF_NETLINK", guard)
+        self.assertIn("CapabilityBoundingSet=CAP_SYS_ADMIN", guard)
+        self.assertNotIn("CAP_NET_ADMIN", guard)
+        self.assertIn("RestrictAddressFamilies=AF_UNIX", guard)
+        self.assertNotIn("AF_NETLINK", guard)
+        self.assertNotIn("ExecStartPost=", guard)
         self.assertIn("InaccessiblePaths=/run/docker.sock", guard)
         self.assertIn("ListenStream=/run/roman-platform/romandrive-quota/broker.sock", socket)
         self.assertIn("SocketGroup=romandrive-broker", socket)
@@ -188,7 +191,8 @@ class RomanDriveQuotaProvisioningTests(unittest.TestCase):
             source = BROKER / "package" / "romandrive_quota" / relative
             with self.subTest(source=relative):
                 self.assertRegex(digest, r"^[0-9a-f]{64}$")
-                self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
+                normalized = source.read_bytes().replace(b"\r\n", b"\n")
+                self.assertEqual(hashlib.sha256(normalized).hexdigest(), digest)
 
 
 if __name__ == "__main__":
